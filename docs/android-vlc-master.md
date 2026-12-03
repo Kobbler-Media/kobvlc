@@ -12,7 +12,7 @@ the same reworked libvlc API. This is how that came about, and what is still ope
 | Patches | `patches/vlc/` + `patches/libvlcjni/` | `patches/vlc/` |
 | Version | `4.0.0-f3db8b22-kob1` | the same |
 
-iOS (`libvlc-ios`) is still on `4.0.0-fb39292a-kob4` until `.github/workflows/ios.yml` publishes this version.
+iOS (`libvlc-ios`) is built and published by `.github/workflows/ios.yml`, at the same version.
 
 Before this, Android built libvlcjni master's VLC (`c84ef1ed`, June 2026), 2,191 commits
 behind desktop's, against the libvlc API from before the June 2026 rework. Every patch was
