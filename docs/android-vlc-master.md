@@ -10,7 +10,7 @@ the same reworked libvlc API. This is how that came about, and what is still ope
 | Binding | libvlcjni MR !246 head `140c3d0d` | vlcj 5.0.0-M6 |
 | VLC | `f3db8b22` (master, 2026-12-02) | the same |
 | Patches | `patches/vlc/` + `patches/libvlcjni/` | `patches/vlc/` |
-| Version | `4.0.0-f3db8b22-kob1` | the same |
+| Version | `4.0.0-f3db8b22-kob2` | the same |
 
 iOS (`libvlc-ios`) is built and published by `.github/workflows/ios.yml`, at the same version.
 

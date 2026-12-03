@@ -22,6 +22,9 @@ FRAMEWORKS=(
   CoreVideo Foundation Metal OpenGLES QuartzCore Security UIKit VideoToolbox
 )
 LIBS=(c++ iconv)
+# FreeType 2.15's HVF font driver calls libhvf, which only iOS 18.4+ has; it checks for it at
+# run time, so it is weak-linked to keep older iOS launching.
+WEAK_LIBS=(hvf)
 
 [ -d "$SRC/.git" ] || git clone -q --no-checkout "$VLC_URL" "$SRC"
 git -C "$SRC" cat-file -e "$VLC_COMMIT" 2>/dev/null || git -C "$SRC" fetch -q origin "$VLC_COMMIT"
@@ -63,6 +66,7 @@ autolink() {
   local f l
   for f in "${FRAMEWORKS[@]}"; do printf '__asm__(".linker_option \\"-framework\\", \\"%s\\"");\n' "$f"; done
   for l in "${LIBS[@]}"; do printf '__asm__(".linker_option \\"-l%s\\"");\n' "$l"; done
+  for l in "${WEAK_LIBS[@]}"; do printf '__asm__(".linker_option \\"-weak-l%s\\"");\n' "$l"; done
 }
 
 # macOS's own bash is 3.2, which VLC's script is written for: no associative arrays here.
