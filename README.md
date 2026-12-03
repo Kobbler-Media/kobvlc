@@ -93,6 +93,8 @@ linux/build.sh && linux/publish.sh
 ios/build.sh && ios/publish.sh
 ```
 
+iOS needs no Mac of ours: `.github/workflows/ios.yml` runs `ios/build.sh` on GitHub's macOS runners for each push to `main` that touches `versions.env`, the VLC patches or `ios/`, and publishes it when `ios-v<VERSION>` has no archive yet. The arm64-simulator contribs it builds from source are cached per contrib commit; a first run on new contribs can take most of the 6-hour job limit, and one cut short resumes from the cache.
+
 `android/publish.sh` attaches the AAR and an Ivy descriptor to a GitHub release
 `v<VERSION>`; `linux/publish.sh` attaches the tarball to `linux-v<VERSION>`, `ios/publish.sh` the
 xcframework to `ios-v<VERSION>`. kobapp

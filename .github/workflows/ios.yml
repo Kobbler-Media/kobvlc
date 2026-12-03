@@ -1,0 +1,80 @@
+name: ios
+
+# Builds libvlc-ios on a GitHub Mac and publishes it as ios-v<VERSION> when that release has
+# no archive yet, so a VLC bump or a new patch reaches kobapp's iOS build without a Mac of ours.
+on:
+  push:
+    branches: [main]
+    paths: [versions.env, patches/vlc/**, ios/**, modules-blacklist, .github/workflows/ios.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ios
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: GNU make
+        run: brew install make
+
+      - name: VLC checkout
+        id: vlc
+        run: |
+          source versions.env
+          git clone -q --no-checkout "$VLC_URL" work/vlc-ios
+          git -C work/vlc-ios checkout -q "$VLC_COMMIT"
+          echo "contrib=$(cd work/vlc-ios && extras/ci/get-contrib-sha.sh ios-arm64)" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "ios-v$VERSION" --json assets -q '.assets[].name' 2>/dev/null | grep -qx "libvlc-ios-$VERSION.tar.gz"; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Nobody publishes arm64-simulator contribs, and building them takes hours. Saved even
+      # when the build fails or times out, so a first run cut short resumes where it stopped.
+      - name: Restore simulator contribs
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            work/vlc-ios/contrib
+            work/vlc-ios/extras/tools/build
+          key: ios-contribs-${{ steps.vlc.outputs.contrib }}-${{ hashFiles('ios/build.conf') }}-${{ github.run_id }}
+          restore-keys: ios-contribs-${{ steps.vlc.outputs.contrib }}-${{ hashFiles('ios/build.conf') }}-
+
+      - name: Build
+        timeout-minutes: 330
+        run: KOBVLC_MAKE="$(brew --prefix)/opt/make/libexec/gnubin/make" ios/build.sh
+
+      - name: Save simulator contribs
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            work/vlc-ios/contrib
+            work/vlc-ios/extras/tools/build
+          key: ios-contribs-${{ steps.vlc.outputs.contrib }}-${{ hashFiles('ios/build.conf') }}-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: libvlc-ios-${{ steps.vlc.outputs.version }}
+          path: |
+            work/ios/libvlc-ios-*.tar.gz
+            work/ios/*/build.log
+
+      - name: Publish
+        if: steps.vlc.outputs.released != 'true'
+        run: ios/publish.sh
