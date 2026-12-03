@@ -1,8 +1,8 @@
-From 7b2bad34f5d55b3b5cdc33cb090ece02c33ecd65 Mon Sep 17 00:00:00 2001
-Message-Id: <7b2bad34f5d55b3b5cdc33cb090ece02c33ecd65.1792813965.git.dev@kobbler.invalid>
+From 8a34b4a917fcffaabbb6cbd23338c13798c5e271 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Sat, 24 Oct 2026 13:44:07 +1100
-Subject: [PATCH] http: notice connections whose peer stopped acknowledging
+Subject: [PATCH 11/20] http: notice connections whose peer stopped
+ acknowledging
 
 A connection that dies without a word, as when a NAT mapping or the Wi-Fi
 network it went through is gone, is never noticed: a read waits for data
@@ -117,6 +117,3 @@ index b172cbe031..bd083a6eb3 100644
      conn->out = vlc_h2_output_create(tls, true);
      conn->opaque = ctx;
      conn->streams = NULL;
--- 
-2.56.0
-

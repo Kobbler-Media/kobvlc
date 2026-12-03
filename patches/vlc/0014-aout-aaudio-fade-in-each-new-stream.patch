@@ -1,8 +1,7 @@
-From 03605b7cb25c2a9040cde3424433050690986fd8 Mon Sep 17 00:00:00 2001
-Message-Id: <03605b7cb25c2a9040cde3424433050690986fd8.1792921175.git.dev@kobbler.invalid>
+From 1f365959b4692e3467ba8ff340e43622974669eb Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Sun, 25 Oct 2026 20:39:22 +1100
-Subject: [PATCH] aout: aaudio: fade in each new stream
+Subject: [PATCH 14/20] aout: aaudio: fade in each new stream
 
 A flush opens a new stream, and AudioFlinger gives a new track no ramp on
 its first volume setting, as it does for a pause or a resume. Each one
@@ -37,7 +36,7 @@ index 291c4092ff..f94921d3bd 100644
  
  libandroid_audiodevice_plugin_la_SOURCES = audio_output/android/device.c audio_output/android/device.h
 diff --git a/modules/audio_output/android/aaudio.c b/modules/audio_output/android/aaudio.c
-index 45dbcfa06d..2e1bdb1600 100644
+index 2d02057088..a664853c9c 100644
 --- a/modules/audio_output/android/aaudio.c
 +++ b/modules/audio_output/android/aaudio.c
 @@ -33,10 +33,12 @@
@@ -218,6 +217,3 @@ index 0000000000..ba5150dc9f
 +                        unsigned channels, bool fl32);
 +
 +#endif
--- 
-2.56.0
-

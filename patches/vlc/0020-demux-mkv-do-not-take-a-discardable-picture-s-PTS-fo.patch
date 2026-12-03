@@ -1,7 +1,4 @@
-From 8303ed2ce51ece61ca2cec0bdf6557b4e7e8b99d Mon Sep 17 00:00:00 2001
-Message-Id: <8303ed2ce51ece61ca2cec0bdf6557b4e7e8b99d.1795068663.git.dev@kobbler.invalid>
-In-Reply-To: <7569a748d6d008513cbf39061bc4db416ff59617.1795068663.git.dev@kobbler.invalid>
-References: <7569a748d6d008513cbf39061bc4db416ff59617.1795068663.git.dev@kobbler.invalid>
+From ffc74f520ef43719f6fd0f66bb24c095b9c4d482 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Thu, 19 Nov 2026 17:10:54 +1100
 Subject: [PATCH 20/20] demux: mkv: do not take a discardable picture's PTS for
@@ -33,7 +30,7 @@ With no default duration to step by, it still gets its PTS.
  create mode 100644 test/modules/demux/mkv.c
 
 diff --git a/modules/demux/mkv/mkv.cpp b/modules/demux/mkv/mkv.cpp
-index a6a5abd5c7..f752d86023 100644
+index 13426c718a..d4eff703f3 100644
 --- a/modules/demux/mkv/mkv.cpp
 +++ b/modules/demux/mkv/mkv.cpp
 @@ -788,10 +788,11 @@ static void BlockDecode( demux_t *p_demux, KaxBlock *block, KaxSimpleBlock *simp
@@ -53,10 +50,10 @@ index a6a5abd5c7..f752d86023 100644
                  else
                      p_block->i_dts = std::min( i_pts, track.i_last_dts + track.i_default_duration );
 diff --git a/test/Makefile.am b/test/Makefile.am
-index 98cf138001..52a27fc3c8 100644
+index 49bf23282c..03ffa18972 100644
 --- a/test/Makefile.am
 +++ b/test/Makefile.am
-@@ -90,6 +90,7 @@ check_PROGRAMS = \
+@@ -91,6 +91,7 @@ check_PROGRAMS = \
  	test_modules_keystore \
  	test_modules_demux_json \
  	test_modules_demux_libmp4 \
@@ -64,7 +61,7 @@ index 98cf138001..52a27fc3c8 100644
  	test_modules_demux_timestamps \
  	test_modules_demux_timestamps_filter \
  	test_modules_demux_ts_pes \
-@@ -409,6 +410,8 @@ test_modules_demux_libmp4_LDADD = $(LIBVLCCORE) $(LIBVLC) $(LIBM) $(LIBZ)
+@@ -410,6 +411,8 @@ test_modules_demux_libmp4_LDADD = $(LIBVLCCORE) $(LIBVLC) $(LIBM) $(LIBZ)
  test_modules_demux_libmp4_SOURCES = modules/demux/libmp4.c \
  				../modules/demux/mp4/libmp4.c \
  				../modules/demux/mp4/libmp4.h
@@ -268,7 +265,7 @@ index 0000000000..1e08b1dde6
 +    return 0;
 +}
 diff --git a/test/modules/meson.build b/test/modules/meson.build
-index 96f1ab649b..c72badde63 100644
+index 545f56b588..6db435570e 100644
 --- a/test/modules/meson.build
 +++ b/test/modules/meson.build
 @@ -119,6 +119,14 @@ vlc_tests += {
@@ -286,6 +283,3 @@ index 96f1ab649b..c72badde63 100644
  vlc_tests += {
      'name' : 'test_modules_demux_timestamps',
      'sources' : files('demux/timestamps.c'),
--- 
-2.56.1
-

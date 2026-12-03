@@ -1,8 +1,7 @@
-From cce0d36a904a5cae3d542a5823ef44b9f4aa33fa Mon Sep 17 00:00:00 2001
-Message-Id: <cce0d36a904a5cae3d542a5823ef44b9f4aa33fa.1794386619.git.dev@kobbler.invalid>
+From 805ecd52d975f64bbb2c21186a25fb4dabed3c3b Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Wed, 11 Nov 2026 19:43:39 +1100
-Subject: [PATCH] http: h2conn: ignore frames on streams we reset
+Subject: [PATCH 18/20] http: h2conn: ignore frames on streams we reset
 
 Closing a stream before its end (a seek, or a stop) sends RST_STREAM,
 but the peer has by then sent up to a whole receive window of DATA
@@ -110,6 +109,3 @@ index e313bf8216..65fd7f79d3 100644
      /* Test multiple streams in non-LIFO order */
      sid += 2;
      s = stream_open(false);
--- 
-2.56.0
-

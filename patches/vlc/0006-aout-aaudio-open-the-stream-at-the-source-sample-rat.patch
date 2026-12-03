@@ -1,10 +1,7 @@
-From bddcbe545b2be15d6b0c846d18d9e7f23ed28f00 Mon Sep 17 00:00:00 2001
-Message-Id: <bddcbe545b2be15d6b0c846d18d9e7f23ed28f00.1792296272.git.dev@kobbler.invalid>
-In-Reply-To: <8bbee53215a2fe1b7845ec38b3385347f5d6aa41.1791977240.git.dev@kobbler.invalid>
-References: <8bbee53215a2fe1b7845ec38b3385347f5d6aa41.1791977240.git.dev@kobbler.invalid>
+From 1237f45aa3b1a00cafd3afe1647bf9f4abe53ff8 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Sun, 18 Oct 2026 15:04:17 +1100
-Subject: [PATCH 6/6] aout: aaudio: open the stream at the source sample rate
+Subject: [PATCH 06/20] aout: aaudio: open the stream at the source sample rate
 
 Left unspecified, AAudio opens the stream at the device's preferred rate.
 On a Pixel 10 that is 96kHz while the speaker mixer runs at 48kHz, so VLC
@@ -17,7 +14,7 @@ as before.
  1 file changed, 7 insertions(+)
 
 diff --git a/modules/audio_output/android/aaudio.c b/modules/audio_output/android/aaudio.c
-index 1ad7b679e8..45dbcfa06d 100644
+index d145000d9e..2d02057088 100644
 --- a/modules/audio_output/android/aaudio.c
 +++ b/modules/audio_output/android/aaudio.c
 @@ -97,6 +97,7 @@ static struct {
@@ -46,8 +43,5 @@ index 1ad7b679e8..45dbcfa06d 100644
 +     * the platform convert only if the path really needs it. */
 +    vt.AAudioStreamBuilder_setSampleRate(builder, sys->fmt.i_rate);
  
-     uint32_t chans_out[AOUT_CHAN_MAX];
+     uint32_t chans_out[AOUT_CHAN_MAX + 1] = {0};
      AndroidDevice_GetChanOrder(sys->fmt.i_physical_channels, chans_out,
--- 
-2.56.0
-

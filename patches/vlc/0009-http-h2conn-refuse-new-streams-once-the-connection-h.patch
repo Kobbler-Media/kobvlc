@@ -1,10 +1,7 @@
-From e7c4088287ba8b8c696d19fe651d6030022a63ba Mon Sep 17 00:00:00 2001
-Message-Id: <e7c4088287ba8b8c696d19fe651d6030022a63ba.1792809858.git.dev@kobbler.invalid>
-In-Reply-To: <c4889cf191dc9761480d7bdfa95689fee684e027.1792809858.git.dev@kobbler.invalid>
-References: <c4889cf191dc9761480d7bdfa95689fee684e027.1792809858.git.dev@kobbler.invalid>
+From ecd113730514a296eb9e2c25c2c57bdca1cb6989 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Sat, 24 Oct 2026 13:44:07 +1100
-Subject: [PATCH 09/11] http: h2conn: refuse new streams once the connection
+Subject: [PATCH 09/20] http: h2conn: refuse new streams once the connection
  has shut down
 
 When the peer closes the connection, or it fails, the receive thread
@@ -59,6 +56,3 @@ index 3eebc33177..e313bf8216 100644
 +
      return 0;
  }
--- 
-2.56.0
-

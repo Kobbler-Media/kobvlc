@@ -3,14 +3,16 @@
 Android and desktop build one VLC with one patch series, and kobapp's two VLC players bind
 the same reworked libvlc API. This is how that came about, and what is still open.
 
-## Where things stand (2026-11-11)
+## Where things stand (2026-12-03)
 
 | | Android | Desktop |
 |---|---|---|
-| Binding | libvlcjni MR !246 head `6ad75b5d` | vlcj 5.0.0-M6 |
-| VLC | `fb39292a` (master, 2026-11-10) | the same |
+| Binding | libvlcjni MR !246 head `140c3d0d` | vlcj 5.0.0-M6 |
+| VLC | `f3db8b22` (master, 2026-12-02) | the same |
 | Patches | `patches/vlc/` + `patches/libvlcjni/` | `patches/vlc/` |
-| Version | `4.0.0-fb39292a-kob2` | the same |
+| Version | `4.0.0-f3db8b22-kob1` | the same |
+
+iOS (`libvlc-ios`) is still on `4.0.0-fb39292a-kob4` until `.github/workflows/ios.yml` publishes this version.
 
 Before this, Android built libvlcjni master's VLC (`c84ef1ed`, June 2026), 2,191 commits
 behind desktop's, against the libvlc API from before the June 2026 rework. Every patch was
@@ -66,7 +68,9 @@ resume after a long pause on a burst read.
 
 - **Follow the MR.** Move `LIBVLCJNI_COMMIT` to the merge commit (`LIBVLCJNI_REF=master`) once
   VideoLAN merges it; if it changes before then, follow it. It is a breaking Java API change,
-  so it may take a while.
+  so it may take a while. Its 2026-12-01 rebase (followed in `4.0.0-f3db8b22-kob1`) made
+  `stopAsync()` return whether a stop was started, made `release()` wait for a listener
+  callback running on the main thread, and dropped the `AssetFileDescriptor` media.
 
 ## Fixed since
 

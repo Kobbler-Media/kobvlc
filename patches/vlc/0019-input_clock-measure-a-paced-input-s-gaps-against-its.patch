@@ -1,5 +1,4 @@
-From 7569a748d6d008513cbf39061bc4db416ff59617 Mon Sep 17 00:00:00 2001
-Message-Id: <7569a748d6d008513cbf39061bc4db416ff59617.1795068663.git.dev@kobbler.invalid>
+From 2da269ad3944b992b64ae70ff9c9e6bf7996a2cc Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Thu, 19 Nov 2026 13:27:44 +1100
 Subject: [PATCH 19/20] input_clock: measure a paced input's gaps against its
@@ -90,7 +89,7 @@ index 01d873b679..b09c780f6c 100644
      if (cl->listener.cbs != NULL && cl->listener.cbs->reset != NULL)
          cl->listener.cbs->reset(cl->listener.opaque);
 diff --git a/test/Makefile.am b/test/Makefile.am
-index c0d12a21a3..98cf138001 100644
+index 25975adfbe..49bf23282c 100644
 --- a/test/Makefile.am
 +++ b/test/Makefile.am
 @@ -53,6 +53,7 @@ check_PROGRAMS = \
@@ -101,7 +100,7 @@ index c0d12a21a3..98cf138001 100644
  	test_src_misc_ancillary \
  	test_src_misc_variables \
  	test_src_input_stream \
-@@ -237,6 +238,10 @@ test_src_clock_start_SOURCES = src/clock/clock_start.c \
+@@ -238,6 +239,10 @@ test_src_clock_start_SOURCES = src/clock/clock_start.c \
  	../src/clock/clock.c \
  	../src/clock/clock_internal.c
  test_src_clock_start_LDADD = $(LIBVLCCORE) $(LIBVLC)
@@ -344,6 +343,3 @@ index 6f1569f5e9..205b66dcbf 100644
  vlc_tests += {
      'name' : 'test_src_audio_output_dec',
      'sources' : files(
--- 
-2.56.1
-

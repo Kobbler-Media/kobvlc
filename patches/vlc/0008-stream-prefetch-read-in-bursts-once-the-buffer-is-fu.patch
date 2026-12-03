@@ -1,10 +1,8 @@
-From d38c6d2e1b7c5edcc325e65a9dd656178ea7fd3d Mon Sep 17 00:00:00 2001
-Message-Id: <d38c6d2e1b7c5edcc325e65a9dd656178ea7fd3d.1792711308.git.dev@kobbler.invalid>
-In-Reply-To: <8bbee53215a2fe1b7845ec38b3385347f5d6aa41.1791977240.git.dev@kobbler.invalid>
-References: <8bbee53215a2fe1b7845ec38b3385347f5d6aa41.1791977240.git.dev@kobbler.invalid>
+From 2b0406152fc315b2783cb3e73165d4735b5d55ff Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Fri, 23 Oct 2026 10:21:48 +1100
-Subject: [PATCH 8/8] stream: prefetch: read in bursts once the buffer is full
+Subject: [PATCH 08/20] stream: prefetch: read in bursts once the buffer is
+ full
 
 Once the buffer had filled, every read that freed space in it was answered
 straight away with a read from the source of the same size, so a network
@@ -118,6 +116,3 @@ index cc7b9a1182..83f06ea66d 100644
 +                   "network interface sleep in between."))
 +        change_integer_range(0, 100)
  vlc_module_end()
--- 
-2.56.0
-

@@ -1,9 +1,8 @@
-From 042ca8b25f947ca64874bd1a97b85319c40d16e4 Mon Sep 17 00:00:00 2001
-Message-Id: <042ca8b25f947ca64874bd1a97b85319c40d16e4.1794365397.git.dev@kobbler.invalid>
+From 8e0986bf44f94a46d5fff0f8144348126a40b674 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Wed, 11 Nov 2026 12:40:30 +1100
-Subject: [PATCH] decoder: grow the picture pool when nothing would give one
- back
+Subject: [PATCH 16/20] decoder: grow the picture pool when nothing would give
+ one back
 
 A frame-threaded decoder can hold every picture of its pool. After a
 seek into a stream it cannot decode cleanly, each of libavcodec's HEVC
@@ -66,10 +65,10 @@ index efa2a5f1eb..02aa8bde5c 100644
 +
  #endif /* VLC_PICTURE_POOL_H */
 diff --git a/src/input/decoder.c b/src/input/decoder.c
-index 0988eb624d..3c9bdf3300 100644
+index fc015560b8..1f6bec70ba 100644
 --- a/src/input/decoder.c
 +++ b/src/input/decoder.c
-@@ -996,7 +996,26 @@ static picture_t *ModuleThread_NewVideoBuffer( decoder_t *p_dec )
+@@ -997,7 +997,26 @@ static picture_t *ModuleThread_NewVideoBuffer( decoder_t *p_dec )
      assert( p_owner->video.vout );
      assert( p_owner->video.out_pool );
  
@@ -98,10 +97,10 @@ index 0988eb624d..3c9bdf3300 100644
      if (pic)
      {
 diff --git a/src/libvlccore.sym b/src/libvlccore.sym
-index 12f282a0ce..3b0f84dac0 100644
+index 02f425eefb..20d417de2c 100644
 --- a/src/libvlccore.sym
 +++ b/src/libvlccore.sym
-@@ -348,6 +348,8 @@ picture_pool_Get
+@@ -349,6 +349,8 @@ picture_pool_Get
  picture_pool_New
  picture_pool_NewFromFormat
  picture_pool_Wait
@@ -367,6 +366,3 @@ index 8a0169076a..5e239c136d 100644
  {
      /* Check that stream output is also flushed:
        - the test cannot work if the stream_out filter is not added
--- 
-2.56.0
-

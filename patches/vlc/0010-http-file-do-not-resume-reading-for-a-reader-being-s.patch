@@ -1,10 +1,7 @@
-From b4543828ce3fc26b33d0a43a1b04cecd0b89302f Mon Sep 17 00:00:00 2001
-Message-Id: <b4543828ce3fc26b33d0a43a1b04cecd0b89302f.1792809858.git.dev@kobbler.invalid>
-In-Reply-To: <c4889cf191dc9761480d7bdfa95689fee684e027.1792809858.git.dev@kobbler.invalid>
-References: <c4889cf191dc9761480d7bdfa95689fee684e027.1792809858.git.dev@kobbler.invalid>
+From 6a4ab27600d95c113294b9cf2ca1642b9b5766f8 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Sat, 24 Oct 2026 13:44:07 +1100
-Subject: [PATCH 10/11] http: file: do not resume reading for a reader being
+Subject: [PATCH 10/20] http: file: do not resume reading for a reader being
  stopped
 
 A read that fails is resumed with a new request. When the reader is being
@@ -101,6 +98,3 @@ index 4329493563..7a35818681 100644
      assert(https == secure);
      assert(mgr == NULL);
      assert(!strcmp(host, "www.example.com"));
--- 
-2.56.0
-

@@ -1,8 +1,7 @@
-From fe36a57a910b36778cd30075a50ff187fc6ce0ee Mon Sep 17 00:00:00 2001
-Message-Id: <fe36a57a910b36778cd30075a50ff187fc6ce0ee.1792900000.git.dev@kobbler.invalid>
+From 7834a9a7e6b1236e79ed10ef06f09e22a3cecc92 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Sun, 25 Oct 2026 10:00:00 +1100
-Subject: [PATCH] android: display: keep paced releases on one cadence
+Subject: [PATCH 12/20] android: display: keep paced releases on one cadence
 
 On a Pixel 6 Pro held at 60Hz, a 25fps film through the paced display put
 about 100 frames a minute on the wrong vsync, each held one refresh too
@@ -30,11 +29,22 @@ rates' beat has them rather than 9 to 49. Simulated across the rates and
 panels above, the misplaced frames go from 8 to 130 a minute to under one
 in five minutes.
 ---
+ modules/video_output/Makefile.am         |   1 +
+ modules/video_output/android/pacing.c    |  69 ++++++-------
+ modules/video_output/android/pacing.h    |   4 +-
+ modules/video_output/android/vsync.c     |  15 ++-
+ modules/video_output/android/vsync_fit.c | 124 +++++++++++++++++++++++
+ modules/video_output/android/vsync_fit.h |  48 +++++++++
+ modules/video_output/meson.build         |   2 +-
+ 7 files changed, 225 insertions(+), 38 deletions(-)
+ create mode 100644 modules/video_output/android/vsync_fit.c
+ create mode 100644 modules/video_output/android/vsync_fit.h
+
 diff --git a/modules/video_output/Makefile.am b/modules/video_output/Makefile.am
-index 7233f3242a..6628583033 100644
+index b2a30e9479..6610c88238 100644
 --- a/modules/video_output/Makefile.am
 +++ b/modules/video_output/Makefile.am
-@@ -357,6 +357,7 @@ libandroid_window_plugin_la_LIBADD = \
+@@ -361,6 +361,7 @@ libandroid_window_plugin_la_LIBADD = \
  libandroid_display_plugin_la_SOURCES = video_output/android/display.c \
  	video_output/android/pacing.c video_output/android/pacing.h \
  	video_output/android/vsync.c video_output/android/vsync.h \
@@ -412,10 +422,10 @@ index 0000000000..e04eddd4d3
 +
 +#endif
 diff --git a/modules/video_output/meson.build b/modules/video_output/meson.build
-index 381d01ecf0..6518634b59 100644
+index 83209d5f16..849cec7699 100644
 --- a/modules/video_output/meson.build
 +++ b/modules/video_output/meson.build
-@@ -94,7 +94,7 @@ if host_system == 'android'
+@@ -103,7 +103,7 @@ if host_system == 'android'
      )
      vlc_modules += {
          'name' : 'android_display',
@@ -424,6 +434,3 @@ index 381d01ecf0..6518634b59 100644
          'c_args' : ['-DUSE_OPENGL_ES2'],
          'include_directories' : [vlc_include_dirs],
          'link_with' : [libandroid_utils, libandroid_env],
--- 
-2.56.0
-

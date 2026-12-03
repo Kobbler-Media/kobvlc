@@ -1,9 +1,8 @@
-From 0fe1c5853e3ab7fd392e16c74930615efae89a2f Mon Sep 17 00:00:00 2001
-Message-Id: <0fe1c5853e3ab7fd392e16c74930615efae89a2f.1794367474.git.dev@kobbler.invalid>
+From 0674cf817fdbab88a4029e72c1067af9eb95b36e Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Wed, 11 Nov 2026 14:24:34 +1100
-Subject: [PATCH] input: let a resume cancel a pause waiting for the buffering
- to end
+Subject: [PATCH 17/20] input: let a resume cancel a pause waiting for the
+ buffering to end
 
 A pause asked for while the input buffers is deferred until the
 buffering ends, and the input stays in its playing state meanwhile. A
@@ -17,10 +16,10 @@ ended up paused, with nothing to resume it.
  2 files changed, 38 insertions(+)
 
 diff --git a/src/input/input.c b/src/input/input.c
-index 082389218d..5433d635ed 100644
+index ca29789ad7..def4d2e720 100644
 --- a/src/input/input.c
 +++ b/src/input/input.c
-@@ -2161,6 +2161,8 @@ static bool Control( input_thread_t *p_input,
+@@ -2162,6 +2162,8 @@ static bool Control( input_thread_t *p_input,
                          ControlUnpause( p_input, i_control_date );
                          b_force_update = true;
                      }
@@ -83,6 +82,3 @@ index 9c31385ed9..de9467d50f 100644
      ctx_destroy(&ctx);
      return 0;
  }
--- 
-2.56.0
-

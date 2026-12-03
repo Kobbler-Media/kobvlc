@@ -1,10 +1,7 @@
-From d7cdbe55177121230ed2aa2c94daae26eaffdd6f Mon Sep 17 00:00:00 2001
-Message-Id: <d7cdbe55177121230ed2aa2c94daae26eaffdd6f.1792497887.git.dev@kobbler.invalid>
-In-Reply-To: <8bbee53215a2fe1b7845ec38b3385347f5d6aa41.1791977240.git.dev@kobbler.invalid>
-References: <8bbee53215a2fe1b7845ec38b3385347f5d6aa41.1791977240.git.dev@kobbler.invalid>
+From d43eb75ffbba25bf72d6f997d3e5482b2908dec2 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Tue, 20 Oct 2026 23:04:47 +1100
-Subject: [PATCH 7/7] android: display: pace release times to the vsync
+Subject: [PATCH 07/20] android: display: pace release times to the vsync
 
 The display asks SurfaceFlinger to present each picture at the date the
 clock gives it, and that date carries the timestamp's jitter: Matroska
@@ -40,10 +37,10 @@ decoder renders straight into the window.
  create mode 100644 modules/video_output/android/vsync.h
 
 diff --git a/modules/video_output/Makefile.am b/modules/video_output/Makefile.am
-index 7c10995164..7233f3242a 100644
+index ac05df3594..b2a30e9479 100644
 --- a/modules/video_output/Makefile.am
 +++ b/modules/video_output/Makefile.am
-@@ -355,6 +355,8 @@ libandroid_window_plugin_la_LIBADD = \
+@@ -359,6 +359,8 @@ libandroid_window_plugin_la_LIBADD = \
  	libandroid_utils.la $(LIBDL) $(EGL_LIBS) $(GLES2_LIBS)
  
  libandroid_display_plugin_la_SOURCES = video_output/android/display.c \
@@ -53,7 +50,7 @@ index 7c10995164..7233f3242a 100644
  	video_output/opengl/sub_renderer.h
  libandroid_display_plugin_la_CFLAGS = $(AM_CFLAGS) $(GLES2_CFLAGS) -DUSE_OPENGL_ES2
 diff --git a/modules/video_output/android/display.c b/modules/video_output/android/display.c
-index 8510ff3086..57a3913957 100644
+index bca5dab9d9..58f0ae26e1 100644
 --- a/modules/video_output/android/display.c
 +++ b/modules/video_output/android/display.c
 @@ -39,6 +39,8 @@
@@ -118,7 +115,7 @@ index 8510ff3086..57a3913957 100644
  
      if (sys->sub.window != NULL)
          subpicture_Prepare(vd, subpicture);
-@@ -639,6 +662,9 @@ static void Close(vout_display_t *vd)
+@@ -640,6 +663,9 @@ static void Close(vout_display_t *vd)
      if (sys->sub.window != NULL)
          subpicture_CloseDisplay(vd);
  
@@ -128,7 +125,7 @@ index 8510ff3086..57a3913957 100644
      /* The window outlives the display when the player keeps it for the next
       * video, and the app may hand it a new surface in between: the next
       * display must fetch the surface again rather than reuse a dead one. */
-@@ -720,6 +746,8 @@ static int Open(vout_display_t *vd,
+@@ -721,6 +747,8 @@ static int Open(vout_display_t *vd,
      sys->awh = awh;
      sys->can_set_video_layout = can_set_video_layout;
      sys->asc.sc = NULL;
@@ -137,7 +134,7 @@ index 8510ff3086..57a3913957 100644
      sys->avctx = vlc_video_context_GetPrivate(context, VLC_VIDEO_CONTEXT_AWINDOW);
      assert(sys->avctx);
  
-@@ -792,6 +820,10 @@ static int Open(vout_display_t *vd,
+@@ -793,6 +821,10 @@ static int Open(vout_display_t *vd,
          vd->ops = &ops;
      }
  
@@ -747,10 +744,10 @@ index 0000000000..8a6556c15f
 +
 +#endif
 diff --git a/modules/video_output/meson.build b/modules/video_output/meson.build
-index 9d9e83c701..381d01ecf0 100644
+index e60f03cd9e..83209d5f16 100644
 --- a/modules/video_output/meson.build
 +++ b/modules/video_output/meson.build
-@@ -94,7 +94,7 @@ if host_system == 'android'
+@@ -103,7 +103,7 @@ if host_system == 'android'
      )
      vlc_modules += {
          'name' : 'android_display',
@@ -759,6 +756,3 @@ index 9d9e83c701..381d01ecf0 100644
          'c_args' : ['-DUSE_OPENGL_ES2'],
          'include_directories' : [vlc_include_dirs],
          'link_with' : [libandroid_utils, libandroid_env],
--- 
-2.56.0
-

@@ -1,10 +1,7 @@
-From 677d6dad13c4ba46ee88b28e0b2a6cbd12af9070 Mon Sep 17 00:00:00 2001
-Message-Id: <677d6dad13c4ba46ee88b28e0b2a6cbd12af9070.1791977240.git.dev@kobbler.invalid>
-In-Reply-To: <8bbee53215a2fe1b7845ec38b3385347f5d6aa41.1791977240.git.dev@kobbler.invalid>
-References: <8bbee53215a2fe1b7845ec38b3385347f5d6aa41.1791977240.git.dev@kobbler.invalid>
+From e558d890e2608ba8836c5f3e5b061c262d4383d2 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Wed, 14 Oct 2026 22:23:15 +1100
-Subject: [PATCH 4/5] decoder device: let the user pick the device node
+Subject: [PATCH 04/20] decoder device: let the user pick the device node
 
 A machine with more than one GPU decoded on whichever render node the
 VA-API DRM decoder device found first, with no way to choose another.
@@ -34,10 +31,10 @@ index f203df856b..ee35356fe5 100644
  #endif
  
 diff --git a/src/libvlc-module.c b/src/libvlc-module.c
-index 7af1aa8ac2..f532c5fa98 100644
+index d5a83465f1..b6d2df5151 100644
 --- a/src/libvlc-module.c
 +++ b/src/libvlc-module.c
-@@ -1021,6 +1021,10 @@ static const char* const ppsz_restore_playback_desc[] = {
+@@ -1038,6 +1038,10 @@ static const char * const ppsz_spu_fill_mode_text[] = {
  
  #define DEC_DEV_TEXT N_("Preferred decoder hardware device")
  #define DEC_DEV_LONGTEXT N_("This allows hardware decoding when available.")
@@ -48,7 +45,7 @@ index 7af1aa8ac2..f532c5fa98 100644
  
  /*****************************************************************************
   * Sout
-@@ -2040,6 +2044,7 @@ vlc_module_begin ()
+@@ -2061,6 +2065,7 @@ vlc_module_begin ()
      add_bool( "hw-dec", true, HW_DEC_TEXT, HW_DEC_LONGTEXT )
      add_obsolete_string( "encoder" ) /* since 4.0.0 */
      add_module("dec-dev", "decoder device", "any", DEC_DEV_TEXT, DEC_DEV_LONGTEXT)

@@ -1,10 +1,7 @@
-From b0322122eca1a8a31b25046248ab08e70ac27d32 Mon Sep 17 00:00:00 2001
-Message-Id: <b0322122eca1a8a31b25046248ab08e70ac27d32.1792809858.git.dev@kobbler.invalid>
-In-Reply-To: <c4889cf191dc9761480d7bdfa95689fee684e027.1792809858.git.dev@kobbler.invalid>
-References: <c4889cf191dc9761480d7bdfa95689fee684e027.1792809858.git.dev@kobbler.invalid>
+From 06d60a9ec5c46f486cf66c8f70631967e1d9dead Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Wed, 14 Oct 2026 19:47:08 +1100
-Subject: [PATCH 02/11] http: file: stop the old transfer before seeking
+Subject: [PATCH 02/20] http: file: stop the old transfer before seeking
 
 A server that has already honoured a range request will honour the next
 one, so the response being replaced has nothing left to fall back to.
@@ -38,7 +35,7 @@ index 17ff23f991..2dca687b4b 100644
      if (resp == NULL)
          return -1;
 diff --git a/modules/access/http/message.c b/modules/access/http/message.c
-index ba1a3f632c..2d44a5ce9a 100644
+index 74b9889054..b642304070 100644
 --- a/modules/access/http/message.c
 +++ b/modules/access/http/message.c
 @@ -262,6 +262,15 @@ void vlc_http_msg_attach(struct vlc_http_msg *m, struct vlc_http_stream *s)
@@ -58,10 +55,10 @@ index ba1a3f632c..2d44a5ce9a 100644
  {
      struct vlc_http_msg *next = vlc_http_stream_read_headers(m->payload);
 diff --git a/modules/access/http/message.h b/modules/access/http/message.h
-index 9abfd131b3..37785eb0af 100644
+index 46862448aa..e35e43682e 100644
 --- a/modules/access/http/message.h
 +++ b/modules/access/http/message.h
-@@ -285,6 +285,13 @@ uintmax_t vlc_http_msg_get_size(const struct vlc_http_msg *);
+@@ -288,6 +288,13 @@ uintmax_t vlc_http_msg_get_size(const struct vlc_http_msg *);
   */
  struct vlc_http_msg *vlc_http_msg_iterate(struct vlc_http_msg *) VLC_USED;
  
@@ -75,6 +72,3 @@ index 9abfd131b3..37785eb0af 100644
  /**
   * Gets final response headers.
   *
--- 
-2.56.0
-
