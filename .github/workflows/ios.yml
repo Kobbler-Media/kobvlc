@@ -28,8 +28,12 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: GNU make
-        run: brew install make
+      # VLC builds its own autotools here (the image has none), and their aclocal only looks in
+      # VLC's tool prefix: Homebrew's has pkg-config's pkg.m4, which VLC's configure.ac needs.
+      - name: GNU make, pkg-config
+        run: |
+          brew install make pkgconf
+          echo "ACLOCAL_PATH=$(brew --prefix)/share/aclocal" >> "$GITHUB_ENV"
 
       - name: VLC checkout
         id: vlc
