@@ -1,0 +1,43 @@
+From b65167a01fd489d6ed1b96c44bf8f74f567f548d Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Mon, 7 Dec 2026 08:36:36 +1100
+Subject: [PATCH] nvdec: sleep while waiting on the GPU
+
+A CUDA context made with no scheduling flag spins its thread while it waits
+for the GPU whenever the machine has more cores than active contexts, which
+is every desktop: each frame's cuStreamSynchronize burnt a core for as long
+as the copy took. Block on a sync primitive instead.
+---
+ modules/hw/nvdec/nvdec.c    | 2 +-
+ modules/hw/nvdec/nvdec_gl.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/modules/hw/nvdec/nvdec.c b/modules/hw/nvdec/nvdec.c
+index d107556006..ab848ace6f 100644
+--- a/modules/hw/nvdec/nvdec.c
++++ b/modules/hw/nvdec/nvdec.c
+@@ -1122,7 +1122,7 @@ DecoderContextOpen(vlc_decoder_device *device, vlc_window_t *window)
+         return VLC_EGENERIC;
+     }
+ 
+-    result = CALL_CUDA_DEV(cuCtxCreate, &p_sys->cuCtx, 0, 0);
++    result = CALL_CUDA_DEV(cuCtxCreate, &p_sys->cuCtx, CU_CTX_SCHED_BLOCKING_SYNC, 0);
+     if (result != VLC_SUCCESS)
+     {
+         DecoderContextClose(device);
+diff --git a/modules/hw/nvdec/nvdec_gl.c b/modules/hw/nvdec/nvdec_gl.c
+index e4d760fa7c..a0bf587f69 100644
+--- a/modules/hw/nvdec/nvdec_gl.c
++++ b/modules/hw/nvdec/nvdec_gl.c
+@@ -195,7 +195,7 @@ static int Open(struct vlc_gl_interop *interop)
+ 
+     if (cuConverterDevice != cuDecDevice)
+     {
+-        result = CALL_CUDA(cuCtxCreate, &p_sys->cuConverterCtx, 0, cuConverterDevice);
++        result = CALL_CUDA(cuCtxCreate, &p_sys->cuConverterCtx, CU_CTX_SCHED_BLOCKING_SYNC, cuConverterDevice);
+         if (result != VLC_SUCCESS)
+             goto error;
+     }
+-- 
+2.56.1
+

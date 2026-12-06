@@ -1,0 +1,74 @@
+From 6d67c74b820fa0f451b398f623b75419eecdfa3b Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Mon, 7 Dec 2026 08:36:36 +1100
+Subject: [PATCH] nvdec: show each field of an interlaced frame
+
+NVDEC deinterlaces inside the decoder, where VLC's own deinterlacers cannot
+double the frame rate: 50i played at 25 pictures a second, each built from
+the second field alone. Map both fields of an interlaced frame, each as a
+picture of its own, the second half a frame after the first.
+---
+ modules/hw/nvdec/nvdec.c | 25 +++++++++++++++++++++----
+ 1 file changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/modules/hw/nvdec/nvdec.c b/modules/hw/nvdec/nvdec.c
+index ab848ace6f..9a33af92ed 100644
+--- a/modules/hw/nvdec/nvdec.c
++++ b/modules/hw/nvdec/nvdec.c
+@@ -434,9 +434,9 @@ static int CUDAAPI HandlePictureDecode(void *p_opaque, CUVIDPICPARAMS *p_picpara
+     return (ret == VLC_SUCCESS);
+ }
+ 
+-static int CUDAAPI HandlePictureDisplay(void *p_opaque, CUVIDPARSERDISPINFO *p_dispinfo)
++static int QueuePicture(decoder_t *p_dec, CUVIDPARSERDISPINFO *p_dispinfo,
++                        int second_field, vlc_tick_t date)
+ {
+-    decoder_t *p_dec = (decoder_t *) p_opaque;
+     nvdec_ctx_t *p_sys = p_dec->p_sys;
+     decoder_device_nvdec_t *devsys = p_sys->devsys;
+     picture_t *p_pic = NULL;
+@@ -444,7 +444,7 @@ static int CUDAAPI HandlePictureDisplay(void *p_opaque, CUVIDPARSERDISPINFO *p_d
+     CUVIDPROCPARAMS params = {
+         .progressive_frame = p_sys->deintMode == cudaVideoDeinterlaceMode_Weave ? 1 : p_dispinfo->progressive_frame,
+         .top_field_first = p_dispinfo->top_field_first,
+-        .second_field = p_dispinfo->repeat_first_field + 1,
++        .second_field = second_field,
+         .unpaired_field = p_dispinfo->repeat_first_field < 0,
+     };
+     int result;
+@@ -567,7 +567,7 @@ static int CUDAAPI HandlePictureDisplay(void *p_opaque, CUVIDPARSERDISPINFO *p_d
+         p_pic->b_progressive = true;
+     }
+     p_pic->b_top_field_first = p_dispinfo->top_field_first;
+-    p_pic->date = p_dispinfo->timestamp;
++    p_pic->date = date;
+ 
+     // Push decoded frame to display queue
+     decoder_QueueVideo(p_dec, p_pic);
+@@ -588,6 +588,23 @@ error:
+     return 0;
+ }
+ 
++/* NVDEC deinterlaces inside the decoder, out of reach of VLC's own double-rate deinterlacers:
++ * map each field of an interlaced frame as a picture of its own, half a frame apart. */
++static int CUDAAPI HandlePictureDisplay(void *p_opaque, CUVIDPARSERDISPINFO *p_dispinfo)
++{
++    decoder_t *p_dec = (decoder_t *) p_opaque;
++    nvdec_ctx_t *p_sys = p_dec->p_sys;
++    const video_format_t *fmt = &p_dec->fmt_out.video;
++
++    if (!QueuePicture(p_dec, p_dispinfo, 0, p_dispinfo->timestamp))
++        return 0;
++    if (p_sys->deintMode == cudaVideoDeinterlaceMode_Weave || p_dispinfo->progressive_frame ||
++        p_dispinfo->timestamp == VLC_TICK_INVALID || fmt->i_frame_rate == 0 || fmt->i_frame_rate_base == 0)
++        return 1;
++    vlc_tick_t field = vlc_tick_from_samples(fmt->i_frame_rate_base, fmt->i_frame_rate) / 2;
++    return QueuePicture(p_dec, p_dispinfo, 1, p_dispinfo->timestamp + field);
++}
++
+ static int CuvidPushRawBlock(decoder_t *p_dec, uint8_t *buf, size_t bufsize)
+ {
+     nvdec_ctx_t *p_sys = p_dec->p_sys;
+-- 
+2.56.1
+
