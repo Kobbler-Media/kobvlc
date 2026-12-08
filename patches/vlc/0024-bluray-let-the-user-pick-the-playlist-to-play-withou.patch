@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Tue, 8 Dec 2026 18:45:00 +1100
+Subject: [PATCH] bluray: let the user pick the playlist to play without menus
+
+Without menus the access started at libbluray's main title, and a title's
+index in VLC's list is not its playlist number, so a player that knows which
+playlist it wants (a film's extras, or a main feature libbluray guesses
+wrong) had no way to name it. `bluray-playlist` plays that playlist as the
+only title. Listing the titles reads every playlist on the disc and the clip
+info of each title: about 300 reads, 6-7s to the first frame for an image
+read over HTTP on a LAN. The playlist alone takes a handful.
+---
+ modules/access/bluray.c | 53 ++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/modules/access/bluray.c b/modules/access/bluray.c
+index abe0efbecf..2373f708e3 100644
+--- a/modules/access/bluray.c
++++ b/modules/access/bluray.c
+@@ -138,6 +138,9 @@ static const char * bluray_event_debug_strings[] =
+ #define BD_MENU_TEXT        N_("Blu-ray menus")
+ #define BD_MENU_LONGTEXT    N_("Use Blu-ray menus. If disabled, "\
+                                 "the movie will start directly")
++#define BD_PLAYLIST_TEXT     N_("Blu-ray playlist")
++#define BD_PLAYLIST_LONGTEXT N_("Without menus, play this playlist (the number " \
++                                "of its .mpls file), and only it, rather than the main title.")
+ #define BD_REGION_TEXT      N_("Region code")
+ #define BD_REGION_LONGTEXT  N_("Blu-Ray player region code. "\
+                                 "Some discs can be played only with a correct region code.")
+@@ -188,6 +191,8 @@ vlc_module_begin ()
+     set_subcategory(SUBCAT_INPUT_ACCESS)
+     set_capability("access", 500)
+     add_bool("bluray-menu", true, BD_MENU_TEXT, BD_MENU_LONGTEXT)
++    add_integer("bluray-playlist", -1, BD_PLAYLIST_TEXT, BD_PLAYLIST_LONGTEXT)
++        change_safe()
+     add_string("bluray-region", ppsz_region_code[REGION_DEFAULT], BD_REGION_TEXT, BD_REGION_LONGTEXT)
+         change_string_list(ppsz_region_code, ppsz_region_code_text)
+ 
+@@ -254,6 +259,8 @@ typedef struct
+     /* Titles */
+     unsigned int        i_title;
+     unsigned int        i_main_title;
++    /* The playlist asked for without menus, the only title then, or -1 */
++    int                 i_playlist;
+     input_title_t       **pp_title;
+     unsigned            cur_title;
+     unsigned            cur_seekpoint;
+@@ -2162,6 +2169,35 @@ static void blurayUpdateTitleInfo(input_title_t *t, BLURAY_TITLE_INFO *title_inf
+     }
+ }
+ 
++/* Listing the titles reads every playlist on the disc and the clip info of each title,
++ * hundreds of reads that take seconds over HTTP. A playlist asked for by number is
++ * opened alone, as the only title. */
++static bool blurayInitPlaylist(demux_t *p_demux)
++{
++    demux_sys_t *p_sys = p_demux->p_sys;
++    const int64_t i_playlist = var_InheritInteger(p_demux, "bluray-playlist");
++    if (i_playlist < 0)
++        return false;
++
++    BLURAY_TITLE_INFO *title_info = i_playlist <= 99999
++        ? bd_get_playlist_info(p_sys->bluray, i_playlist, 0) : NULL;
++    if (!title_info) {
++        msg_Warn(p_demux, "playlist %05"PRId64".mpls is not on the disc; playing the main title",
++                 i_playlist);
++        return false;
++    }
++    input_title_t *t = vlc_input_title_New();
++    if (t) {
++        blurayUpdateTitleInfo(t, title_info);
++        t->i_flags |= INPUT_TITLE_MAIN;
++        TAB_APPEND(p_sys->i_title, p_sys->pp_title, t);
++        p_sys->i_playlist = i_playlist;
++        p_sys->i_main_title = 0;
++    }
++    bd_free_title_info(title_info);
++    return t != NULL;
++}
++
+ static void blurayInitTitles(demux_t *p_demux, uint32_t menu_titles)
+ {
+     demux_sys_t *p_sys = p_demux->p_sys;
+@@ -2170,6 +2206,10 @@ static void blurayInitTitles(demux_t *p_demux, uint32_t menu_titles)
+     /* get and set the titles */
+     uint32_t i_title = menu_titles;
+ 
++    p_sys->i_playlist = -1;
++    if (!p_sys->b_menu && blurayInitPlaylist(p_demux))
++        return;
++
+     if (!p_sys->b_menu) {
+         i_title = bd_get_titles(p_sys->bluray, TITLES_RELEVANT, 60);
+         p_sys->i_main_title = bd_get_main_title(p_sys->bluray);
+@@ -2267,6 +2307,17 @@ static int bluraySetTitle(demux_t *p_demux, int i_title)
+         return VLC_SUCCESS;
+     }
+ 
++    if (p_sys->i_playlist >= 0) {
++        if (i_title > 0)
++            return VLC_EGENERIC;
++        msg_Dbg(p_demux, "Selecting playlist %05d.mpls", p_sys->i_playlist);
++        if (bd_select_playlist(p_sys->bluray, p_sys->i_playlist) == 0) {
++            msg_Err(p_demux, "cannot select bd playlist '%d'", p_sys->i_playlist);
++            return VLC_EGENERIC;
++        }
++        return VLC_SUCCESS;
++    }
++
+     /* Looking for the main title */
+     if (i_title < 0)
+         i_title = p_sys->i_main_title;
+@@ -2797,7 +2848,7 @@ static void blurayUpdatePlaylist(demux_t *p_demux, unsigned i_playlist)
+     blurayRestartParser(p_demux, true, false);
+ 
+     /* read title info and init some values */
+-    if (!p_sys->b_menu)
++    if (!p_sys->b_menu && p_sys->i_playlist < 0)
+         p_sys->cur_title = bd_get_current_title(p_sys->bluray);
+     p_sys->cur_seekpoint = 0;
+     p_sys->updates |= INPUT_UPDATE_TITLE | INPUT_UPDATE_SEEKPOINT;
+-- 
+2.56.1
+
