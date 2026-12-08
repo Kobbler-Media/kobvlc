@@ -14,8 +14,7 @@ mux_.*
 access_output_.*
 demux_chromecast
 
-# Discs
-libbluray
+# DVDs: Blu-ray images play through libbluray, without menus
 dvdnav
 dvdread
 

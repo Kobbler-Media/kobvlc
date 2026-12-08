@@ -25,6 +25,10 @@ git -C "$SRC" reset -q --hard "$VLC_COMMIT"
 
 BLACKLIST="$(grep -vE '^\s*(#|$)' "$ROOT/modules-blacklist" | paste -sd'|')"
 
+# The build directory keeps the configure run it was made with: one made by another
+# version of this script may have other modules switched off.
+cmp -s "$0" "$SRC/build-linux/.configured-by" 2>/dev/null || rm -rf "$SRC/build-linux"
+
 rm -rf "$OUT/stage"
 mkdir -p "$OUT"
 docker run --rm -v "$SRC:/src" -v "$OUT:/out" -w /src -e BLACKLIST="$BLACKLIST" \
@@ -32,7 +36,7 @@ docker run --rm -v "$SRC:/src" -v "$OUT:/out" -w /src -e BLACKLIST="$BLACKLIST" 
     pacman -Syu --noconfirm --needed -q \
       git autoconf automake libtool gettext pkgconf flex bison python wget \
       ffmpeg libva libdrm libass freetype2 fribidi harfbuzz fontconfig libxml2 gnutls \
-      libdvbpsi libmatroska libebml zvbi libvpx dav1d a52dec libdca libmad mpg123 libmpeg2 \
+      libdvbpsi libbluray libmatroska libebml zvbi libvpx dav1d a52dec libdca libmad mpg123 libmpeg2 \
       flac opus libvorbis speex libsoxr libpulse alsa-lib libxcb xcb-util-keysyms ffnvcodec-headers patchelf >/dev/null
     useradd -u "$HOST_UID" -o -m build
     chown -R build /src /out
@@ -41,7 +45,7 @@ docker run --rm -v "$SRC:/src" -v "$OUT:/out" -w /src -e BLACKLIST="$BLACKLIST" 
       mkdir -p build-linux && cd build-linux
       [ -f config.status ] || ../configure --prefix=/opt/kobvlc --disable-static \
         --disable-debug --disable-qt --disable-skins2 --disable-lua --disable-nls --disable-vlc \
-        --disable-chromecast --disable-sout --disable-bluray --disable-dvdread --disable-dvdnav \
+        --disable-chromecast --disable-sout --disable-dvdread --disable-dvdnav \
         --disable-smb2 --disable-nfs --disable-sftp --disable-upnp --disable-microdns \
         --disable-live555 --disable-taglib --disable-archive --disable-gme --disable-fluidsynth \
         --disable-mod --disable-aribcaption --disable-libplacebo --disable-vulkan --disable-srt --disable-x264 \
@@ -91,5 +95,6 @@ rm -rf "$OUT/pkg/lib/vlc/vlc-cache-gen" "$OUT/pkg/lib/vlc/lua"
 strip --strip-unneeded "$OUT"/pkg/lib/libvlc*.so* $(find "$OUT/pkg/lib/vlc/plugins" -name '*.so')
 
 ARCHIVE="$OUT/libvlc-linux-x64-$VERSION.tar.gz"
+cp "$0" "$SRC/build-linux/.configured-by"
 tar -C "$OUT/pkg" -czf "$ARCHIVE" lib
 echo "built $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1), $(find "$OUT/pkg/lib/vlc/plugins" -name '*.so' | wc -l) plugins)"
