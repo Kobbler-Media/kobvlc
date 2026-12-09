@@ -1,0 +1,206 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Wed, 9 Dec 2026 12:10:00 +1100
+Subject: [PATCH] http: h2conn: start each stream's receive window small and
+ grow it as it is read
+
+Every stream was granted a 1 MiB receive window from its first byte. A
+reader that takes a few KiB and seeks away (libbluray reading a disc
+image's file system, index and playlists: about 30 such reads before the
+first frame) resets the stream, but the server has by then put up to the
+whole window on the wire, and the next stream's response queues behind
+it. On a Chromecast's link each read cost ~150 ms, 5 s before the first
+frame of a Blu-ray image, and every seek paid it again.
+
+A stream now starts at the protocol's default 64 KiB, and the window
+doubles each time its credit is topped up, up to the old 1 MiB, which a
+sequential read reaches within its first half MiB.
+---
+ modules/access/http/h2conn.c      | 23 ++++++++++---
+ modules/access/http/h2conn_test.c | 70 +++++++++++++++++++++++++++++++++++++--
+ modules/access/http/h2frame.h     |  3 +-
+ 3 files changed, 87 insertions(+), 9 deletions(-)
+diff --git a/modules/access/http/h2conn.c b/modules/access/http/h2conn.c
+index 697598b678..aadb7377c0 100644
+--- a/modules/access/http/h2conn.c
++++ b/modules/access/http/h2conn.c
+@@ -85,6 +85,7 @@ struct vlc_h2_stream
+     struct vlc_http_msg *recv_hdr; /**< Latest received headers (or NULL) */
+ 
+     size_t recv_cwnd; /**< Free space in receive congestion window */
++    uint32_t recv_window; /**< Receive window granted to the peer */
+     struct vlc_h2_frame *recv_head; /**< Earliest pending received buffer */
+     struct vlc_h2_frame **recv_tailp; /**< Tail of receive queue */
+     vlc_cond_t recv_wait;
+@@ -427,11 +428,22 @@ static block_t *vlc_h2_stream_read(struct vlc_http_stream *stream)
+     assert(s->recv_cwnd >= len);
+     s->recv_cwnd -= len;
+ 
+-    /* Credit the receive window if missing credit exceeds 50%. */
+-    uint_fast32_t credit = VLC_H2_INIT_WINDOW - s->recv_cwnd;
+-    if (credit >= (VLC_H2_INIT_WINDOW / 2)
+-     && !vlc_h2_conn_queue(conn, vlc_h2_frame_window_update(s->id, credit)))
+-        s->recv_cwnd += credit;
++    /* Credit the receive window if missing credit exceeds 50%, doubling it
++     * each time. A stream starts small because a reader that seeks away
++     * after a few bytes (a disc image's file system and playlists) leaves a
++     * whole window in flight, which the next stream's data queues behind. */
++    if (s->recv_window - s->recv_cwnd >= s->recv_window / 2)
++    {
++        uint32_t window = s->recv_window < VLC_H2_MAX_WINDOW / 2
++                        ? 2 * s->recv_window : VLC_H2_MAX_WINDOW;
++        uint_fast32_t credit = window - s->recv_cwnd;
++
++        if (!vlc_h2_conn_queue(conn, vlc_h2_frame_window_update(s->id, credit)))
++        {
++            s->recv_cwnd += credit;
++            s->recv_window = window;
++        }
++    }
+ 
+     vlc_h2_stream_unlock(s);
+ 
+@@ -536,6 +548,7 @@ static struct vlc_http_stream *vlc_h2_stream_open(struct vlc_http_conn *c,
+     s->recv_err = 0;
+     s->recv_hdr = NULL;
+     s->recv_cwnd = VLC_H2_INIT_WINDOW;
++    s->recv_window = VLC_H2_INIT_WINDOW;
+     s->recv_head = NULL;
+     s->recv_tailp = &s->recv_head;
+     vlc_cond_init(&s->recv_wait);
+diff --git a/modules/access/http/h2conn_test.c b/modules/access/http/h2conn_test.c
+index 65fd7f79d3..2558b82d48 100644
+--- a/modules/access/http/h2conn_test.c
++++ b/modules/access/http/h2conn_test.c
+@@ -64,6 +64,10 @@ enum {
+     WINDOW_UPDATE, CONTINUATION,
+ };
+ 
++static uint_fast32_t client_init_window; /* from the client's SETTINGS */
++static uint_fast32_t client_credit; /* WINDOW_UPDATE credit on credit_stream */
++static uint_fast32_t credit_stream;
++
+ static void conn_expect(uint_fast8_t wanted)
+ {
+     size_t len;
+@@ -76,18 +80,27 @@ static void conn_expect(uint_fast8_t wanted)
+         assert(val == 9);
+         assert(hdr[0] == 0);
+ 
+-        /* Check type. We do not currently validate WINDOW_UPDATE. */
++        /* Check type. WINDOW_UPDATE only counts toward client_credit. */
+         got = hdr[3];
+         assert(wanted == got || WINDOW_UPDATE == got);
+ 
+         len = (hdr[1] << 8) | hdr[2];
++        uint8_t buf[len ? len : 1];
++
+         if (len > 0)
+         {
+-            char buf[len];
+-
+             val = vlc_tls_Read(external_tls, buf, len, true);
+             assert(val == (ssize_t)len);
+         }
++
++        if (got == SETTINGS && !(hdr[4] & 1))
++            for (size_t i = 0; i + 6 <= len; i += 6)
++                if (GetWBE(buf + i) == 0x4)
++                    client_init_window = GetDWBE(buf + i + 2);
++
++        if (got == WINDOW_UPDATE && len == 4
++         && (GetDWBE(hdr + 5) & 0x7fffffff) == credit_stream)
++            client_credit += GetDWBE(buf) & 0x7fffffff;
+     }
+     while (got != wanted);
+ }
+@@ -157,6 +170,32 @@ static void stream_data(uint_fast32_t id, const char *str, bool eos)
+     conn_send(vlc_h2_frame_data(id, str, strlen(str), eos));
+ }
+ 
++static void stream_zeros(uint_fast32_t id, size_t len)
++{
++    static const char zeros[VLC_H2_DEFAULT_MAX_FRAME];
++
++    while (len > 0)
++    {
++        size_t frame = len < sizeof (zeros) ? len : sizeof (zeros);
++
++        conn_send(vlc_h2_frame_data(id, zeros, frame, false));
++        len -= frame;
++    }
++}
++
++static void stream_consume(struct vlc_http_msg *m, size_t len)
++{
++    while (len > 0)
++    {
++        block_t *b = vlc_http_msg_read(m);
++
++        assert(b != NULL && b != vlc_http_error);
++        assert(b->i_buffer <= len);
++        len -= b->i_buffer;
++        block_Release(b);
++    }
++}
++
+ /* TODO: check messages coming from the connection under test */
+ 
+ int main(void)
+@@ -166,7 +205,11 @@ int main(void)
+     block_t *b;
+     uint_fast32_t sid = -1; /* Second guessed stream IDs :-/ */
+ 
++    client_init_window = VLC_H2_DEFAULT_INIT_WINDOW;
+     conn_create();
++    /* A stream starts at the protocol's default receive window, so a reader
++     * that seeks away after a few bytes leaves little in flight */
++    assert(client_init_window <= VLC_H2_DEFAULT_INIT_WINDOW);
+     conn_destroy();
+ 
+     conn_create();
+@@ -309,6 +352,27 @@ int main(void)
+     conn_expect(RST_STREAM);
+     /* might or might not seen one or two extra RST_STREAM now */
+ 
++    /* Test the receive window growing as the stream is read */
++    sid += 2;
++    s = stream_open(false);
++    assert(s != NULL);
++    stream_reply(sid, false);
++    m = vlc_http_msg_get_initial(s);
++    assert(m != NULL);
++    credit_stream = sid;
++    client_credit = 0;
++    stream_zeros(sid, VLC_H2_DEFAULT_INIT_WINDOW);
++    stream_consume(m, VLC_H2_DEFAULT_INIT_WINDOW);
++    conn_send(vlc_h2_frame_ping(42));
++
++    conn_expect(HEADERS);
++    conn_expect(PING);
++    /* What the server may now send unread: half as much again as at first */
++    assert(client_init_window + client_credit - VLC_H2_DEFAULT_INIT_WINDOW
++           >= VLC_H2_DEFAULT_INIT_WINDOW + VLC_H2_DEFAULT_INIT_WINDOW / 2);
++    vlc_http_msg_destroy(m);
++    conn_expect(RST_STREAM);
++
+     /* Test graceful connection termination */
+     sid += 2;
+     s = stream_open(false);
+diff --git a/modules/access/http/h2frame.h b/modules/access/http/h2frame.h
+index 2b54f73c53..561ddebaa7 100644
+--- a/modules/access/http/h2frame.h
++++ b/modules/access/http/h2frame.h
+@@ -87,7 +87,8 @@ const char *vlc_h2_setting_name(uint_fast16_t);
+ /* Our settings */
+ #define VLC_H2_MAX_HEADER_TABLE   4096 /* Header (compression) table size */
+ #define VLC_H2_MAX_STREAMS           0 /* Concurrent peer-initiated streams */
+-#define VLC_H2_INIT_WINDOW     1048575 /* Initial congestion window size */
++#define VLC_H2_INIT_WINDOW     65535 /* Initial stream receive window size */
++#define VLC_H2_MAX_WINDOW      1048575 /* Largest a stream receive window grows */
+ #define VLC_H2_MAX_FRAME       1048576 /* Frame size */
+ #define VLC_H2_MAX_HEADER_LIST   65536 /* Header (decompressed) list size */
+ 
+--
+2.47.0
+
