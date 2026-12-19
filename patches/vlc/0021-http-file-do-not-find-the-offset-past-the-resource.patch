@@ -13,13 +13,15 @@ On a Chromecast with Google TV, some opens asked for bytes=2- and failed
 to probe, and others for an offset past the end of the file.
 
 The callbacks now get NULL for that request, and the file reads its own
-offset.
+offset. The adaptive demuxer's source, which also sat past the resource, is
+found through the structure that holds both.
 ---
  modules/access/http/file.c      | 14 +++++++++++---
  modules/access/http/file_test.c | 27 +++++++++++++++++++++++++++
  modules/access/http/resource.c  |  2 +-
  modules/access/http/resource.h  |  2 ++
- 4 files changed, 41 insertions(+), 4 deletions(-)
+ modules/demux/adaptive/http/HTTPConnection.cpp | 15 ++++++++++-----
+ 5 files changed, 51 insertions(+), 9 deletions(-)
 
 diff --git a/modules/access/http/file.c b/modules/access/http/file.c
 index f1a8c63e65..e9eaa1874c 100644
@@ -135,6 +137,45 @@ index 2446582878..6d823f2377 100644
  struct vlc_http_resource_cbs
  {
      int (*request_format)(const struct vlc_http_resource *,
+diff --git a/modules/demux/adaptive/http/HTTPConnection.cpp b/modules/demux/adaptive/http/HTTPConnection.cpp
+index 41b4683695..67320fe94e 100644
+--- a/modules/demux/adaptive/http/HTTPConnection.cpp
++++ b/modules/demux/adaptive/http/HTTPConnection.cpp
+@@ -173,16 +173,21 @@ class adaptive::http::LibVLCHTTPSource : public adaptive::BlockStreamInterface
+             return 0;
+         }
+ 
++        static LibVLCHTTPSource *sourceOf(const struct vlc_http_resource *res)
++        {
++            return reinterpret_cast<const struct restuple *>(res)->source;
++        }
++
+         static int formatrequest_handler(const struct vlc_http_resource *res,
+-                                         struct vlc_http_msg *req, void *opaque)
++                                         struct vlc_http_msg *req, void *)
+         {
+-            return (*static_cast<LibVLCHTTPSource **>(opaque))->formatRequest(res, req);
++            return sourceOf(res)->formatRequest(res, req);
+         }
+ 
+         static int validateresponse_handler(const struct vlc_http_resource *res,
+-                                            const struct vlc_http_msg *resp, void *opaque)
++                                            const struct vlc_http_msg *resp, void *)
+         {
+-            return (*static_cast<LibVLCHTTPSource **>(opaque))->validateResponse(res, resp);
++            return sourceOf(res)->validateResponse(res, resp);
+         }
+ 
+         vlc_object_t *p_object;
+@@ -331,7 +336,7 @@ class adaptive::http::LibVLCHTTPSource : public adaptive::BlockStreamInterface
+             free(http_res->password);
+             http_res->password = password.has_value() ? strdup(password->c_str()) : nullptr;
+ 
+-            struct vlc_http_msg *resp = vlc_http_res_open(http_res, &http_res[1]);
++            struct vlc_http_msg *resp = vlc_http_res_open(http_res, nullptr);
+             if (resp == nullptr)
+                 return -1;
+ 
 -- 
 2.56.1
 
