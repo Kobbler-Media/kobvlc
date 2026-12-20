@@ -1,0 +1,181 @@
+From 1327908c9fc684eb7722e35975cbf3dff2094b18 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 20 Dec 2026 17:29:23 +1100
+Subject: [PATCH] es_out: keep the video decoder's references over a late PCR
+
+When a demuxer was held up past the buffer (a network stall), es_out
+buffers again. It did so as for a seek, flushing every decoder, but
+the stream carries on where it was. A flushed video decoder has lost its
+references: the packetizer drops every picture up to the next keyframe,
+and MediaCodec must not be given anything else after a flush. The video
+decoder had nothing to show when the buffering ended ("buffer deadlock
+prevented"), and the clock and the sound ran on over a still picture for
+the rest of the GOP, easily 10 seconds in a film. In the first seconds of
+one that opens on black, it looks like sound without video.
+
+Buffer again without flushing the video decoder. Audio is still flushed:
+its output has run dry, and any frame decodes by itself. The output clock
+of a decoder that was not flushed now starts again after the wait too.
+
+The es_out test undefined NDEBUG ahead of config.h, which defines it for
+a release build, so there it asserted nothing.
+---
+ src/input/decoder.c     |  2 ++
+ src/input/es_out.c      | 19 ++++++++++---
+ src/input/test/es_out.c | 62 +++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 77 insertions(+), 6 deletions(-)
+
+diff --git a/src/input/decoder.c b/src/input/decoder.c
+index 1f6bec70ba..21e3300e1f 100644
+--- a/src/input/decoder.c
++++ b/src/input/decoder.c
+@@ -2953,6 +2953,8 @@ void vlc_input_decoder_StartWait( vlc_input_decoder_t *p_owner )
+     p_owner->b_has_data = false;
+     p_owner->b_first = true;
+     p_owner->out_first_ts = VLC_TICK_INVALID;
++    /* Not only on a flush: the output clock starts again after every wait */
++    p_owner->out_started = false;
+     p_owner->b_waiting = true;
+     vlc_cond_signal(&p_owner->wait_request);
+     vlc_fifo_Unlock(p_owner->p_fifo);
+diff --git a/src/input/es_out.c b/src/input/es_out.c
+index 0e3ca0d0d6..c4797c1c9b 100644
+--- a/src/input/es_out.c
++++ b/src/input/es_out.c
+@@ -1159,8 +1159,12 @@ static void EsOutChangeRate(es_out_sys_t *p_sys, float rate)
+             vlc_input_decoder_ChangeRate( es->p_dec, rate );
+ }
+ 
+-static void EsOutChangePosition(es_out_sys_t *p_sys,
+-                                es_out_id_t *p_next_frame_es)
++/* With b_continuous, the stream carries on from what was already sent: a video
++ * decoder keeps its references, as flushed it would show nothing until the next
++ * keyframe. */
++static void EsOutRestartBuffering(es_out_sys_t *p_sys,
++                                  es_out_id_t *p_next_frame_es,
++                                  bool b_continuous)
+ {
+     es_out_id_t *p_es;
+ 
+@@ -1183,7 +1187,8 @@ static void EsOutChangePosition(es_out_sys_t *p_sys,
+     {
+         if( p_es->p_dec != NULL )
+         {
+-            if( p_es != p_next_frame_es )
++            if( p_es != p_next_frame_es
++             && !( b_continuous && p_es->fmt.i_cat == VIDEO_ES ) )
+                 vlc_input_decoder_Flush( p_es->p_dec );
+             if( !p_sys->b_buffering )
+             {
+@@ -1204,6 +1209,12 @@ static void EsOutChangePosition(es_out_sys_t *p_sys,
+     p_sys->i_prev_stream_level = -1;
+ }
+ 
++static void EsOutChangePosition(es_out_sys_t *p_sys,
++                                es_out_id_t *p_next_frame_es)
++{
++    EsOutRestartBuffering(p_sys, p_next_frame_es, false);
++}
++
+ static void EsOutStopFreeVout(es_out_sys_t *p_sys)
+ {
+     /* Clean up vout after user action (in active mode only). */
+@@ -3841,7 +3852,7 @@ static int EsOutVaControlLocked(es_out_sys_t *p_sys, input_source_t *source,
+         }
+ 
+         /* Force a rebufferization when we are too late */
+-        EsOutControlLocked(p_sys, source, ES_OUT_RESET_PCR);
++        EsOutRestartBuffering(p_sys, NULL, true);
+ 
+         EsOutPrivControlLocked(p_sys, source, ES_OUT_PRIV_SET_JITTER,
+                                p_sys->i_pts_delay, i_new_jitter,
+diff --git a/src/input/test/es_out.c b/src/input/test/es_out.c
+index dcfa764fc9..1181c1e785 100644
+--- a/src/input/test/es_out.c
++++ b/src/input/test/es_out.c
+@@ -20,12 +20,13 @@
+  * Inc., 51 Franklin Street, Fifth Floor, Boston MA 02110-1301, USA.
+  *****************************************************************************/
+ 
+-#undef NDEBUG
+-
+ #ifdef HAVE_CONFIG_H
+ # include "config.h"
+ #endif
+ 
++/* After config.h, which defines it for a release build */
++#undef NDEBUG
++
+ /* Define a builtin module for mocked parts */
+ #define MODULE_NAME test_es_out_mock
+ #undef VLC_DYNAMIC_PLUGIN
+@@ -697,9 +698,66 @@ static void test_pcr_while_paused(vlc_tick_t pts_delay, vlc_tick_t last_pcr,
+     can_pace_control = false;
+ }
+ 
++/* A demuxer that was held up hands over the frames following the ones it sent:
++ * buffering again must not cost a video decoder its references. */
++static void test_late_pcr_keeps_video_decoder(void)
++{
++    can_pace_control = true;
++    mock_now = VLC_TICK_FROM_SEC(100);
++
++    const vlc_tick_t pts_delay = VLC_TICK_FROM_MS(300);
++    struct test_ctx ctx;
++    test_ctx_Init(&ctx, 1.f, pts_delay);
++    struct vlc_input_es_out *out = ctx.out;
++
++    es_out_id_t *video_track = AddVideoTrack(out);
++    SendBlock(out, video_track);
++
++    vlc_tick_t pcr = VLC_TICK_0;
++    for (; pcr <= VLC_TICK_0 + pts_delay; pcr += VLC_TICK_FROM_MS(100))
++        es_out_SetPCR(&out->out, pcr);
++
++    struct vlc_input_decoder_t *dec =
++        vlc_list_first_entry_or_null(&opened_decoders,
++                                     struct vlc_input_decoder_t, node);
++    assert(dec != NULL && dec->started);
++    assert(!es_out_GetBuffering(out));
++    const unsigned flush_count = dec->flush_count;
++
++    mock_now += VLC_TICK_FROM_SEC(6);
++    dec->started = false;
++    es_out_SetPCR(&out->out, pcr);
++    assert(es_out_GetBuffering(out));
++    assert(dec->flush_count == flush_count);
++
++    /* The pictures that follow are due once it has buffered again, from then on */
++    const vlc_tick_t resumed_at = pcr + VLC_TICK_FROM_MS(100);
++    for (pcr = resumed_at; !dec->started; pcr += VLC_TICK_FROM_MS(100))
++    {
++        assert(pcr < resumed_at + VLC_TICK_FROM_SEC(10));
++        SendBlock(out, video_track);
++        es_out_SetPCR(&out->out, pcr);
++    }
++    assert(dec->flush_count == flush_count);
++    const vlc_tick_t due = ConvertToSystem(dec->clock, resumed_at);
++    assert(due >= mock_now && due <= mock_now + VLC_TICK_FROM_SEC(1));
++
++    /* A new position does */
++    es_out_Control(&out->out, ES_OUT_RESET_PCR);
++    assert(dec->flush_count == flush_count + 1);
++
++    es_out_Del(&out->out, video_track);
++
++    test_ctx_Destroy(&ctx);
++
++    mock_now = VLC_TICK_INVALID;
++    can_pace_control = false;
++}
++
+ int main(void)
+ {
+     test_playback();
++    test_late_pcr_keeps_video_decoder();
+     test_multiple_programs();
+     test_preroll_rate(0.25f);
+     test_preroll_rate(2.f);
+-- 
+2.56.1
+

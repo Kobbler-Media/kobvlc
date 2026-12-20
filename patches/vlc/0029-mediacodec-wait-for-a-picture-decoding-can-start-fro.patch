@@ -1,0 +1,301 @@
+From 0ce430259e94ab2fd3e6cfc63e5465f1d8ba6380 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 20 Dec 2026 19:19:21 +1100
+Subject: [PATCH] mediacodec: wait for a picture decoding can start from
+
+After a start or a flush MediaCodec must first be given a picture that needs
+no reference. We gave it whatever came next. The packetizer drops pictures up
+to a keyframe, but Matroska and MP4 are already packetized and go without it,
+and a fast seek in Matroska reads from the start of the cluster, ahead of the
+keyframe it aims for.
+
+Most decoders drop such pictures or show garbage until the next keyframe. The
+MediaTek one of the Google TV Streamer stops for good: it never outputs a
+picture, then never hands back an input buffer. The decoder thread then waits
+in dequeue_in forever, so the picture stays black and the player cannot be
+stopped, and each one leaks one of the 4 decoders the device allows.
+
+Drop H.264 and HEVC pictures until an IDR, IRAP or I picture, or a recovery
+point.
+
+The hxxx_helper test undefined NDEBUG ahead of an include of config.h, which
+defines it for a release build, so there it asserted nothing.
+---
+ modules/codec/hxxx_helper.c      | 58 +++++++++++++++++++++++++++
+ modules/codec/hxxx_helper.h      |  4 ++
+ modules/codec/omxil/mediacodec.c | 25 +++++++++++-
+ modules/mux/Makefile.am          |  1 +
+ test/Makefile.am                 |  1 +
+ test/modules/codec/hxxx_helper.c | 68 +++++++++++++++++++++++++++++++-
+ 6 files changed, 155 insertions(+), 2 deletions(-)
+
+diff --git a/modules/codec/hxxx_helper.c b/modules/codec/hxxx_helper.c
+index 916b3f8de2..d8ed77ab00 100644
+--- a/modules/codec/hxxx_helper.c
++++ b/modules/codec/hxxx_helper.c
+@@ -30,6 +30,7 @@
+ 
+ #include "hxxx_helper.h"
+ #include "../packetizer/hxxx_nal.h"
++#include "../packetizer/hxxx_sei.h"
+ #include "../packetizer/h264_slice.h"
+ 
+ void
+@@ -593,6 +594,63 @@ hxxx_helper_set_extra(struct hxxx_helper *hh, const void *p_extra,
+     }
+ }
+ 
++static bool
++find_recovery_point(const hxxx_sei_data_t *p_sei, void *priv)
++{
++    if (p_sei->i_type != HXXX_SEI_RECOVERY_POINT)
++        return true;
++    *(bool *)priv = true;
++    return false;
++}
++
++bool
++hxxx_helper_can_start_decoding(const struct hxxx_helper *hh, const block_t *p_block)
++{
++    const bool b_hevc = hh->i_codec == VLC_CODEC_HEVC;
++    bool b_recovery_point = false;
++
++    hxxx_iterator_ctx_t it;
++    hxxx_iterator_init(&it, p_block->p_buffer, p_block->i_buffer, 0);
++
++    const uint8_t *p_nal;
++    size_t i_nal;
++    while (hxxx_annexb_iterate_next(&it, &p_nal, &i_nal))
++    {
++        if (i_nal < 2)
++            continue;
++
++        if (b_hevc)
++        {
++            const uint8_t i_type = hevc_getNALType(p_nal);
++            if (i_type == HEVC_NAL_PREF_SEI)
++                HxxxParseSEI(p_nal, i_nal, 2, find_recovery_point, &b_recovery_point);
++            else if (i_type < HEVC_NAL_VPS)
++                return b_recovery_point || hevc_NAL_IsIRAP(i_type);
++            continue;
++        }
++
++        switch (h264_getNALType(p_nal))
++        {
++            case H264_NAL_SEI:
++                HxxxParseSEI(p_nal, i_nal, 1, find_recovery_point, &b_recovery_point);
++                break;
++            case H264_NAL_SLICE_IDR:
++                return true;
++            case H264_NAL_SLICE:
++            case H264_NAL_SLICE_DPA:
++            {
++                bs_t bs;
++                bs_init(&bs, &p_nal[1], i_nal - 1);
++                bs_read_ue(&bs); /* first_mb_in_slice */
++                return b_recovery_point || bs_read_ue(&bs) % 5 == H264_SLICE_TYPE_I;
++            }
++            default:
++                break;
++        }
++    }
++    return false;
++}
++
+ static block_t *
+ hxxx_helper_get_annexb_config( const struct hxxx_helper_nal *pp_nal_lists[],
+                                const size_t p_nal_counts[],
+diff --git a/modules/codec/hxxx_helper.h b/modules/codec/hxxx_helper.h
+index b54023b5a4..4c262b6eec 100644
+--- a/modules/codec/hxxx_helper.h
++++ b/modules/codec/hxxx_helper.h
+@@ -108,6 +108,10 @@ int hxxx_helper_set_extra(struct hxxx_helper *hh, const void *p_extra,
+ bool hxxx_helper_has_new_config(const struct hxxx_helper *hh);
+ bool hxxx_helper_has_config(const struct hxxx_helper *hh);
+ 
++/* returns if a decoder holding no reference picture can start with this
++ * access unit, as output by hxxx_helper_process_block() */
++bool hxxx_helper_can_start_decoding(const struct hxxx_helper *hh, const block_t *p_block);
++
+ block_t * hxxx_helper_get_extradata_chain(const struct hxxx_helper *hh);
+ block_t * hxxx_helper_get_extradata_block(const struct hxxx_helper *hh);
+ 
+diff --git a/modules/codec/omxil/mediacodec.c b/modules/codec/omxil/mediacodec.c
+index a34364a885..38d75b8450 100644
+--- a/modules/codec/omxil/mediacodec.c
++++ b/modules/codec/omxil/mediacodec.c
+@@ -140,6 +140,10 @@ typedef struct decoder_sys_t
+             unsigned int i_stride, i_slice_height;
+             int i_pixel_format;
+             struct hxxx_helper hh;
++            /* MediaCodec has no reference picture after a start or a flush, and
++             * must be given a picture that needs none first. Some decoders show
++             * garbage otherwise, MediaTek's never output or take input again. */
++            bool b_need_start_point;
+             timestamp_fifo_t *timestamp_fifo;
+             int i_mpeg_dar_num, i_mpeg_dar_den;
+             struct vlc_asurfacetexture *surfacetexture;
+@@ -1336,6 +1340,7 @@ static int OpenDecoder(vlc_object_t *p_this, pf_MediaCodecApi_init pf_init, bool
+         case VLC_CODEC_HEVC:
+             hxxx_helper_init(&p_sys->video.hh, VLC_OBJECT(p_dec),
+                              p_dec->fmt_in->i_codec, 0, 0);
++            p_sys->video.b_need_start_point = true;
+             break;
+         }
+         p_sys->pf_on_new_block = Video_OnNewBlock;
+@@ -2155,6 +2160,23 @@ error:
+     return VLC_EGENERIC;
+ }
+ 
++static bool IsWaitingForStartPoint(decoder_t *p_dec, const block_t *p_block)
++{
++    decoder_sys_t *p_sys = p_dec->p_sys;
++
++    if (p_dec->fmt_in->i_codec != VLC_CODEC_H264
++     && p_dec->fmt_in->i_codec != VLC_CODEC_HEVC)
++        return false;
++
++    if (p_sys->video.b_need_start_point
++     && hxxx_helper_can_start_decoding(&p_sys->video.hh, p_block))
++        p_sys->video.b_need_start_point = false;
++
++    if (p_sys->video.b_need_start_point)
++        timestamp_FifoEmpty(p_sys->video.timestamp_fifo);
++    return p_sys->video.b_need_start_point;
++}
++
+ static int DecodeBlock(decoder_t *p_dec, block_t *p_in_block)
+ {
+     decoder_sys_t *p_sys = p_dec->p_sys;
+@@ -2244,7 +2266,7 @@ static int DecodeBlock(decoder_t *p_dec, block_t *p_in_block)
+     }
+ 
+     /* Abort if MediaCodec is not yet started */
+-    if (p_sys->api.b_started)
++    if (p_sys->api.b_started && !IsWaitingForStartPoint(p_dec, p_in_block))
+         QueueBlockLocked(p_dec, p_in_block, false);
+ 
+ end:
+@@ -2378,6 +2400,7 @@ static int VideoVC1_OnNewBlock(decoder_t *p_dec, block_t **pp_block)
+ static void Video_OnFlush(decoder_sys_t *p_sys)
+ {
+     timestamp_FifoEmpty(p_sys->video.timestamp_fifo);
++    p_sys->video.b_need_start_point = true;
+     /* Invalidate all pictures that are currently in flight
+      * since flushing make all previous indices returned by
+      * MediaCodec invalid. */
+diff --git a/modules/mux/Makefile.am b/modules/mux/Makefile.am
+index 483b085811..5ae746ca06 100644
+--- a/modules/mux/Makefile.am
++++ b/modules/mux/Makefile.am
+@@ -22,6 +22,7 @@ libmux_mp4_plugin_la_SOURCES = mux/mp4/mp4.c \
+ 	mux/mp4/libmp4mux.c mux/mp4/libmp4mux.h \
+         demux/mp4/libmp4.h mux/av1_pack.h \
+ 	packetizer/hxxx_nal.c packetizer/hxxx_nal.h \
++	packetizer/hxxx_sei.c packetizer/hxxx_sei.h \
+         packetizer/h266_nal.c packetizer/h266_nal.h \
+         packetizer/hevc_nal.c packetizer/hevc_nal.h \
+         packetizer/h264_nal.c packetizer/h264_nal.h
+diff --git a/test/Makefile.am b/test/Makefile.am
+index 03ffa18972..346fa589c9 100644
+--- a/test/Makefile.am
++++ b/test/Makefile.am
+@@ -426,6 +426,7 @@ test_modules_playlist_m3u_LDADD = $(LIBVLCCORE) $(LIBVLC)
+ test_modules_codec_hxxx_helper_SOURCES = modules/codec/hxxx_helper.c \
+                                       ../modules/codec/hxxx_helper.c \
+                                       ../modules/packetizer/hxxx_nal.c \
++                                      ../modules/packetizer/hxxx_sei.c \
+                                       ../modules/packetizer/h264_slice.c \
+                                       ../modules/packetizer/h264_nal.c \
+                                       ../modules/packetizer/hevc_nal.c
+diff --git a/test/modules/codec/hxxx_helper.c b/test/modules/codec/hxxx_helper.c
+index f9e6c590c0..2d0658ddef 100644
+--- a/test/modules/codec/hxxx_helper.c
++++ b/test/modules/codec/hxxx_helper.c
+@@ -28,6 +28,10 @@ const char vlc_module_name[] = "hxxx_helper";
+ #include "../../../modules/packetizer/hxxx_nal.h"
+ #include "../../../modules/codec/hxxx_helper.h"
+ 
++/* hxxx_helper.h includes config.h, which defines it for a release build */
++#undef NDEBUG
++#include <assert.h>
++
+ const uint8_t test_samples_raw_h264_annexb[] = {
+   0x00, 0x00, 0x00, 0x01, 0x67, 0xf4, 0x00, 0x0a, 0x91, 0x9b, 0x2b, 0xd0,
+   0x80, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x19, 0x07, 0x89, 0x12,
+@@ -328,9 +332,71 @@ static int test_annexb(void)
+ }
+ 
+ 
++static int test_can_start_decoding(void)
++{
++    static const struct
++    {
++        const char *psz_name;
++        vlc_fourcc_t i_codec;
++        bool b_expected;
++        size_t i_au;
++        uint8_t au[26];
++    } cases[] = {
++        { "h264 IDR", VLC_CODEC_H264, true,
++          8, { 0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00 } },
++        { "h264 I slice without IDR", VLC_CODEC_H264, true,
++          8, { 0, 0, 0, 1, 0x41, 0x88, 0x84, 0x00 } },
++        { "h264 P slice", VLC_CODEC_H264, false,
++          8, { 0, 0, 0, 1, 0x41, 0x9a, 0x24, 0x6c } },
++        { "h264 B slice", VLC_CODEC_H264, false,
++          8, { 0, 0, 0, 1, 0x01, 0x9e, 0x24, 0x6c } },
++        { "h264 P slice at a recovery point", VLC_CODEC_H264, true,
++          17, { 0, 0, 0, 1, 0x06, 0x06, 0x01, 0xc4, 0x80,
++                0, 0, 0, 1, 0x41, 0x9a, 0x24, 0x6c } },
++        { "h264 P slice at a recovery point before another SEI", VLC_CODEC_H264, true,
++          26, { 0, 0, 0, 1, 0x06, 0x06, 0x01, 0xc4, 0x80,
++                0, 0, 0, 1, 0x06, 0x01, 0x01, 0x10, 0x80,
++                0, 0, 0, 1, 0x41, 0x9a, 0x24, 0x6c } },
++        { "h264 P slice after another SEI", VLC_CODEC_H264, false,
++          17, { 0, 0, 0, 1, 0x06, 0x05, 0x01, 0xc4, 0x80,
++                0, 0, 0, 1, 0x41, 0x9a, 0x24, 0x6c } },
++        { "h264 parameter sets alone", VLC_CODEC_H264, false,
++          10, { 0, 0, 0, 1, 0x68, 0xeb, 0xec, 0x44, 0x84, 0x40 } },
++        { "hevc IDR", VLC_CODEC_HEVC, true,
++          8, { 0, 0, 0, 1, 0x28, 0x01, 0xaf, 0x19 } },
++        { "hevc CRA", VLC_CODEC_HEVC, true,
++          8, { 0, 0, 0, 1, 0x2a, 0x01, 0xaf, 0x19 } },
++        { "hevc trailing picture", VLC_CODEC_HEVC, false,
++          8, { 0, 0, 0, 1, 0x02, 0x01, 0xd0, 0x19 } },
++        { "hevc trailing picture at a recovery point", VLC_CODEC_HEVC, true,
++          18, { 0, 0, 0, 1, 0x4e, 0x01, 0x06, 0x01, 0xd0, 0x80,
++                0, 0, 0, 1, 0x02, 0x01, 0xd0, 0x19 } },
++    };
++
++    for (size_t i = 0; i < ARRAY_SIZE(cases); i++)
++    {
++        fprintf(stderr, "can start decoding: %s\n", cases[i].psz_name);
++
++        struct hxxx_helper hlpr;
++        hxxx_helper_init(&hlpr, NULL, cases[i].i_codec, 0, 0);
++
++        block_t *b = block_Alloc(cases[i].i_au);
++        if (!b)
++            return 1;
++        memcpy(b->p_buffer, cases[i].au, cases[i].i_au);
++
++        assert(hxxx_helper_can_start_decoding(&hlpr, b) == cases[i].b_expected);
++
++        block_Release(b);
++        hxxx_helper_clean(&hlpr);
++    }
++    return 0;
++}
++
+ int main(void)
+ {
+     test_init();
+ 
+-    return test_annexb();
++    int i_ret = test_annexb();
++    return i_ret ? i_ret : test_can_start_decoding();
+ }
+-- 
+2.56.1
+

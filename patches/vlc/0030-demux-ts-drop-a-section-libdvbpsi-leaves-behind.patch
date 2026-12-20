@@ -1,0 +1,183 @@
+From 3795ec2936a438b2fef9fef84348c998103e05ef Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 20 Dec 2026 20:41:48 +1100
+Subject: [PATCH 30/32] demux: ts: drop a section libdvbpsi leaves behind
+
+The libdvbpsi our contribs build returns on a section longer than 4093 bytes
+(dvbpsi/0004-dvbpsi_packet_push-check-section-length.patch) without dropping
+it. It still waits for a header, so every later packet adds another 3 bytes to
+it, past the end of its 4096 byte buffer.
+
+Real tables never get that long, but a PID that carries something else does
+within seconds. FFmpeg gives DTS in a TS the stream type 0x82, which is SCTE-27
+to us, so playing such a file corrupted the heap and crashed anywhere.
+
+Drop the section once it holds a whole header it should have been done with.
+---
+ modules/demux/Makefile.am           |  1 +
+ modules/demux/mpeg/sections.c       |  3 +-
+ modules/demux/mpeg/ts_dvbpsi_push.h | 51 +++++++++++++++++++++++++++++
+ modules/demux/mpeg/ts_psi.c         |  5 +--
+ modules/demux/mpeg/ts_psip.c        |  3 +-
+ modules/demux/mpeg/ts_si.c          |  3 +-
+ 6 files changed, 61 insertions(+), 5 deletions(-)
+ create mode 100644 modules/demux/mpeg/ts_dvbpsi_push.h
+
+diff --git a/modules/demux/Makefile.am b/modules/demux/Makefile.am
+index 2f02c6b4d0..b48070f635 100644
+--- a/modules/demux/Makefile.am
++++ b/modules/demux/Makefile.am
+@@ -277,6 +277,7 @@ libts_plugin_la_SOURCES = demux/mpeg/ts.c demux/mpeg/ts.h \
+         demux/mpeg/ts_psip.h demux/mpeg/ts_psip.c \
+         demux/mpeg/ts_psip_dvbpsi_fixes.h demux/mpeg/ts_psip_dvbpsi_fixes.c \
+         demux/mpeg/ts_decoders.h demux/mpeg/ts_decoders.c \
++        demux/mpeg/ts_dvbpsi_push.h \
+         demux/mpeg/ts_streams.h demux/mpeg/ts_streams.c \
+         demux/mpeg/ts_scte.h demux/mpeg/ts_scte.c \
+         demux/mpeg/sections.c demux/mpeg/sections.h \
+diff --git a/modules/demux/mpeg/sections.c b/modules/demux/mpeg/sections.c
+index 23602e1438..50887e8f96 100644
+--- a/modules/demux/mpeg/sections.c
++++ b/modules/demux/mpeg/sections.c
+@@ -37,6 +37,7 @@
+ #include "../../mux/mpeg/dvbpsi_compat.h" /* dvbpsi_messages */
+ 
+ #include "ts_decoders.h"
++#include "ts_dvbpsi_push.h"
+ 
+ #include <assert.h>
+ 
+@@ -144,6 +145,6 @@ void ts_sections_processor_Push( ts_sections_processor_t *p_chain,
+     for( ts_sections_processor_t *p_proc = p_chain;
+          p_proc; p_proc = p_proc->p_next )
+     {
+-        dvbpsi_packet_push( p_chain->p_dvbpsi, (uint8_t *) p_buf );
++        ts_dvbpsi_packet_push( p_chain->p_dvbpsi, p_buf );
+     }
+ }
+diff --git a/modules/demux/mpeg/ts_dvbpsi_push.h b/modules/demux/mpeg/ts_dvbpsi_push.h
+new file mode 100644
+index 0000000000..95a852961a
+--- /dev/null
++++ b/modules/demux/mpeg/ts_dvbpsi_push.h
+@@ -0,0 +1,51 @@
++/*****************************************************************************
++ * ts_dvbpsi_push.h: feeding TS packets to libdvbpsi
++ *****************************************************************************
++ * Copyright (C) 2026 VLC authors and VideoLAN
++ *
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU Lesser General Public License as published by
++ * the Free Software Foundation; either version 2.1 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public License
++ * along with this program; if not, write to the Free Software Foundation,
++ * Inc., 51 Franklin Street, Fifth Floor, Boston MA 02110-1301, USA.
++ *****************************************************************************/
++#ifndef VLC_TS_DVBPSI_PUSH_H
++#define VLC_TS_DVBPSI_PUSH_H
++
++#ifndef _DVBPSI_DVBPSI_H_
++ #include <dvbpsi/dvbpsi.h>
++#endif
++#ifndef _DVBPSI_PSI_H_
++ #include <dvbpsi/psi.h>
++#endif
++
++/* The libdvbpsi our contribs build gives up on a section longer than 4093 bytes
++ * without dropping it: every later packet then adds another 3 byte header to it,
++ * past the end of its buffer. A section still waiting for its header never holds
++ * the whole of one otherwise. */
++static inline void ts_dvbpsi_packet_push( dvbpsi_t *p_dvbpsi, const uint8_t *p_packet )
++{
++    dvbpsi_packet_push( p_dvbpsi, (uint8_t *) p_packet );
++
++    dvbpsi_decoder_t *p_decoder = p_dvbpsi->p_decoder;
++    if( p_decoder == NULL )
++        return;
++
++    dvbpsi_psi_section_t *p_section = p_decoder->p_current_section;
++    if( p_section != NULL && !p_decoder->b_complete_header &&
++        p_section->p_payload_end - p_section->p_data >= 3 )
++    {
++        dvbpsi_DeletePSISections( p_section );
++        p_decoder->p_current_section = NULL;
++    }
++}
++
++#endif
+diff --git a/modules/demux/mpeg/ts_psi.c b/modules/demux/mpeg/ts_psi.c
+index f2ca1a97c1..1625f48b72 100644
+--- a/modules/demux/mpeg/ts_psi.c
++++ b/modules/demux/mpeg/ts_psi.c
+@@ -51,6 +51,7 @@
+ #include "../../packetizer/dts_header.h"
+ 
+ #include "sections.h"
++#include "ts_dvbpsi_push.h"
+ #include "ts_sl.h"
+ #include "ts_scte.h"
+ #include "ts_psip.h"
+@@ -2381,9 +2382,9 @@ bool ts_psi_PAT_Attach( ts_pid_t *patpid, void *cbdata )
+ void ts_psi_Packet_Push( ts_pid_t *p_pid, const uint8_t *p_pktbuffer )
+ {
+     if( p_pid->type == TYPE_PAT )
+-        dvbpsi_packet_push( p_pid->u.p_pat->p_ctx->p_handle, (uint8_t *) p_pktbuffer );
++        ts_dvbpsi_packet_push( p_pid->u.p_pat->p_ctx->p_handle, p_pktbuffer );
+     else if( p_pid->type == TYPE_PMT )
+-        dvbpsi_packet_push( p_pid->u.p_pmt->p_ctx->p_handle, (uint8_t *) p_pktbuffer );
++        ts_dvbpsi_packet_push( p_pid->u.p_pmt->p_ctx->p_handle, p_pktbuffer );
+ }
+ 
+ void ts_psi_context_Delete( ts_psi_context_t *p_ctx )
+diff --git a/modules/demux/mpeg/ts_psip.c b/modules/demux/mpeg/ts_psip.c
+index 27c115041e..23a34af255 100644
+--- a/modules/demux/mpeg/ts_psip.c
++++ b/modules/demux/mpeg/ts_psip.c
+@@ -42,6 +42,7 @@
+ /* Custom decoders */
+ #include <dvbpsi/psi.h>
+ #include "ts_decoders.h"
++#include "ts_dvbpsi_push.h"
+ #include "ts_psip_dvbpsi_fixes.h"
+ 
+ #include "timestamps.h"
+@@ -94,7 +95,7 @@ void ts_psip_Packet_Push( ts_pid_t *p_pid, const uint8_t *p_pktbuffer )
+ {
+     ts_psip_context_t *p_ctx = p_pid->u.p_psip->p_ctx;
+     if( p_ctx->p_handle->p_decoder && likely(p_pid->type == TYPE_PSIP) )
+-        dvbpsi_packet_push( p_ctx->p_handle, (uint8_t *) p_pktbuffer );
++        ts_dvbpsi_packet_push( p_ctx->p_handle, p_pktbuffer );
+ }
+ 
+ ts_psip_context_t * ts_psip_context_New( demux_t *p_demux )
+diff --git a/modules/demux/mpeg/ts_si.c b/modules/demux/mpeg/ts_si.c
+index 6a23825d59..1799586db2 100644
+--- a/modules/demux/mpeg/ts_si.c
++++ b/modules/demux/mpeg/ts_si.c
+@@ -42,6 +42,7 @@
+ #include "ts_si.h"
+ #include "ts_arib.h"
+ #include "ts_decoders.h"
++#include "ts_dvbpsi_push.h"
+ 
+ #include "ts_pid.h"
+ #include "ts_streams_private.h"
+@@ -82,7 +83,7 @@ void ts_si_Packet_Push( ts_pid_t *p_pid, const uint8_t *p_pktbuffer )
+ {
+     if( likely(p_pid->type == TYPE_SI) &&
+         dvbpsi_decoder_present( p_pid->u.p_si->p_ctx->p_handle ) )
+-        dvbpsi_packet_push( p_pid->u.p_si->p_ctx->p_handle, (uint8_t *) p_pktbuffer );
++        ts_dvbpsi_packet_push( p_pid->u.p_si->p_ctx->p_handle, p_pktbuffer );
+ }
+ 
+ static char *EITConvertToUTF8( demux_t *p_demux,
+-- 
+2.56.1
+

@@ -1,0 +1,199 @@
+From 608ec60e884eeb1b09ce5a14e6d6ae739ba93bb6 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 20 Dec 2026 20:41:48 +1100
+Subject: [PATCH 32/32] android: utils: keep the AImage and ASurfaceControl
+ functions loaded
+
+They were loaded into each AWindowHandler, and video contexts point to them.
+Those outlive the window: the system calls back about a surface transaction
+once it is done with the last picture, up to a second after the player has
+stopped. ASC_OnComplete then took its functions from freed memory.
+
+Load them once, and for good. Also do without AImageReader if libsync is
+missing, as sync_merge was then called through a NULL pointer.
+---
+ modules/video_output/android/utils.c | 85 +++++++++++++++-------------
+ 1 file changed, 47 insertions(+), 38 deletions(-)
+
+diff --git a/modules/video_output/android/utils.c b/modules/video_output/android/utils.c
+index ef277c1dce..0e334e652e 100644
+--- a/modules/video_output/android/utils.c
++++ b/modules/video_output/android/utils.c
+@@ -138,16 +138,17 @@ struct AWindowHandler
+         jfloatArray jtransform_mtx_array;
+         jfloat *jtransform_mtx;
+     } stex;
+-
+-    struct aimage_reader_api ndk_air_api;
+-    void *ndk_air_lib;
+-    void *ndk_sync_lib;
+-    bool b_has_ndk_air_api;
+-
+-    struct asurface_control_api ndk_asc_api;
+-    bool b_has_ndk_asc_api;
+ };
+ 
++/* Not in AWindowHandler: pictures, video contexts and surface transactions still
++ * use these after the window is gone, so they are loaded once and kept. */
++static struct
++{
++    struct aimage_reader_api air;
++    struct asurface_control_api asc;
++    bool available;
++} ndk_display_api;
++
+ #define JNI_CALL(what, obj, method, ...) \
+     (*p_env)->what(p_env, obj, p_awh->jfields.method, ##__VA_ARGS__)
+ #define JNI_ANWCALL(what, method, ...) \
+@@ -388,12 +389,12 @@ LoadNDKSurfaceTextureAPI(AWindowHandler *p_awh, void *p_library)
+ }
+ 
+ static int
+-LoadAimageReaderAPI(AWindowHandler *p_awh, void *p_android_lib)
++LoadAimageReaderAPI(void *p_android_lib)
+ {
+     /* AHardwareBuffer functions are in libandroid.so, API 31+ */
+ #define LOAD(object, name) \
+-    p_awh->ndk_air_api.object.name = dlsym(p_android_lib, #object "_" #name); \
+-    if (p_awh->ndk_air_api.object.name == NULL) return VLC_EGENERIC
++    ndk_display_api.air.object.name = dlsym(p_android_lib, #object "_" #name); \
++    if (ndk_display_api.air.object.name == NULL) return VLC_EGENERIC
+ 
+     LOAD(AHardwareBuffer, getId);
+     LOAD(AHardwareBuffer, describe);
+@@ -405,8 +406,8 @@ LoadAimageReaderAPI(AWindowHandler *p_awh, void *p_android_lib)
+         return VLC_EGENERIC;
+ 
+ #define LOAD(object, name) \
+-    p_awh->ndk_air_api.object.name = dlsym(p_library, #object "_" #name); \
+-    if (p_awh->ndk_air_api.object.name == NULL) goto error
++    ndk_display_api.air.object.name = dlsym(p_library, #object "_" #name); \
++    if (ndk_display_api.air.object.name == NULL) goto error
+ 
+     /* API 29+ */
+     LOAD(AImageReader, newWithUsage);
+@@ -425,19 +426,16 @@ LoadAimageReaderAPI(AWindowHandler *p_awh, void *p_android_lib)
+ #undef LOAD
+ 
+     /* sync_merge is in libsync.so */
+-    p_awh->ndk_sync_lib = dlopen("libsync.so", RTLD_NOW);
+-    if (p_awh->ndk_sync_lib != NULL)
++    void *p_sync_lib = dlopen("libsync.so", RTLD_NOW);
++    if (p_sync_lib == NULL)
++        goto error;
++    ndk_display_api.air.sync_merge = dlsym(p_sync_lib, "sync_merge");
++    if (ndk_display_api.air.sync_merge == NULL)
+     {
+-        p_awh->ndk_air_api.sync_merge = dlsym(p_awh->ndk_sync_lib, "sync_merge");
+-        if (p_awh->ndk_air_api.sync_merge == NULL)
+-        {
+-            dlclose(p_awh->ndk_sync_lib);
+-            p_awh->ndk_sync_lib = NULL;
+-            goto error;
+-        }
++        dlclose(p_sync_lib);
++        goto error;
+     }
+ 
+-    p_awh->ndk_air_lib = p_library;
+     return VLC_SUCCESS;
+ 
+ error:
+@@ -446,11 +444,11 @@ error:
+ }
+ 
+ static int
+-LoadASurfaceControlAPI(AWindowHandler *p_awh, void *p_library)
++LoadASurfaceControlAPI(void *p_library)
+ {
+ #define LOAD(object, name) \
+-    p_awh->ndk_asc_api.object.name = dlsym(p_library, #object "_" #name); \
+-    if (p_awh->ndk_asc_api.object.name == NULL) return VLC_EGENERIC
++    ndk_display_api.asc.object.name = dlsym(p_library, #object "_" #name); \
++    if (ndk_display_api.asc.object.name == NULL) return VLC_EGENERIC
+ 
+     /* API 31+ functions */
+     LOAD(ASurfaceTransaction, setCrop);
+@@ -479,19 +477,34 @@ LoadASurfaceControlAPI(AWindowHandler *p_awh, void *p_library)
+     return VLC_SUCCESS;
+ }
+ 
++static void
++LoadDisplayAPI(void *opaque)
++{
++    (void) opaque;
++    void *p_library = dlopen("libandroid.so", RTLD_NOW);
++    if (p_library == NULL)
++        return;
++
++    ndk_display_api.available = LoadAimageReaderAPI(p_library) == VLC_SUCCESS
++                             && LoadASurfaceControlAPI(p_library) == VLC_SUCCESS;
++    if (!ndk_display_api.available)
++        dlclose(p_library);
++}
++
+ /*
+  * Android NativeWindow (post android 2.3)
+  */
+ static void
+ LoadNativeWindowAPI(AWindowHandler *p_awh)
+ {
++    static vlc_once_t once = VLC_STATIC_ONCE;
++    vlc_once(&once, LoadDisplayAPI, NULL);
++
+     void *p_library = dlopen("libandroid.so", RTLD_NOW);
+     if (!p_library)
+         return;
+ 
+     p_awh->b_has_ndk_ast_api = LoadNDKSurfaceTextureAPI(p_awh, p_library) == VLC_SUCCESS;
+-    p_awh->b_has_ndk_air_api = LoadAimageReaderAPI(p_awh, p_library) == VLC_SUCCESS;
+-    p_awh->b_has_ndk_asc_api = LoadASurfaceControlAPI(p_awh, p_library) == VLC_SUCCESS;
+     p_awh->p_anw_dl = p_library;
+ }
+ 
+@@ -723,9 +736,9 @@ AWindowHandler_new(vlc_object_t *obj, vlc_window_t *wnd, awh_events_t *p_events)
+         }
+     }
+     LoadNativeWindowAPI(p_awh);
+-    msg_Dbg(obj, "has_anw: %d has_ast: %d has_air: %d has_asc: %d",
++    msg_Dbg(obj, "has_anw: %d has_ast: %d has_air_asc: %d",
+             p_awh->p_anw_dl != NULL, p_awh->b_has_ndk_ast_api,
+-            p_awh->b_has_ndk_air_api, p_awh->b_has_ndk_asc_api);
++            ndk_display_api.available);
+ 
+     p_awh->capabilities = 0;
+ 
+@@ -826,10 +839,6 @@ AWindowHandler_destroy(AWindowHandler *p_awh)
+         (*p_env)->DeleteGlobalRef(p_env, p_awh->stex.jtransform_mtx_array);
+     }
+ 
+-    if (p_awh->ndk_sync_lib)
+-        dlclose(p_awh->ndk_sync_lib);
+-    if (p_awh->ndk_air_lib)
+-        dlclose(p_awh->ndk_air_lib);
+     if (p_awh->p_anw_dl)
+         dlclose(p_awh->p_anw_dl);
+     free(p_awh);
+@@ -838,15 +847,15 @@ AWindowHandler_destroy(AWindowHandler *p_awh)
+ struct aimage_reader_api *
+ AWindowHandler_getAImageReaderApi(AWindowHandler *p_awh)
+ {
+-    return p_awh->b_has_ndk_air_api && p_awh->b_has_ndk_asc_api ?
+-           &p_awh->ndk_air_api : NULL;
++    (void) p_awh;
++    return ndk_display_api.available ? &ndk_display_api.air : NULL;
+ }
+ 
+ struct asurface_control_api *
+ AWindowHandler_getASurfaceControlApi(AWindowHandler *p_awh)
+ {
+-    return p_awh->b_has_ndk_air_api && p_awh->b_has_ndk_asc_api ?
+-           &p_awh->ndk_asc_api : NULL;
++    (void) p_awh;
++    return ndk_display_api.available ? &ndk_display_api.asc : NULL;
+ }
+ 
+ static struct vlc_asurfacetexture_priv* CreateSurfaceTexture(
+-- 
+2.56.1
+

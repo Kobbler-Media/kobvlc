@@ -1,0 +1,91 @@
+From 7aeacb873854081782fc0c6af90fc1c7e1acc719 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 20 Dec 2026 20:41:48 +1100
+Subject: [PATCH 31/32] mediacodec: stop the codec before letting go of its
+ AImageReader
+
+Closing the decoder released the video context first, and with it, unless a
+vout held it too, the AImageReader that MediaCodec was still drawing to. The
+output thread was still running as well. Closed before the first picture, it
+went on to open a vout with the freed context.
+
+Release the context once the output thread has ended and the codec has
+stopped. Take the image listener away only after the output thread too, as the
+flush waits for images on their way, and do not open a vout for a decoder that
+is closing.
+---
+ modules/codec/omxil/mediacodec.c | 28 ++++++++++++++++++++--------
+ 1 file changed, 20 insertions(+), 8 deletions(-)
+
+diff --git a/modules/codec/omxil/mediacodec.c b/modules/codec/omxil/mediacodec.c
+index 38d75b8450..a4963513e6 100644
+--- a/modules/codec/omxil/mediacodec.c
++++ b/modules/codec/omxil/mediacodec.c
+@@ -946,7 +946,7 @@ AImageReader_OnImageAvailable(void *context, AImageReader *reader)
+     assert(p_sys->video.air_waiting_count > 0);
+     p_sys->video.air_waiting_count--;
+     vlc_cond_broadcast(&p_sys->video.air_cond);
+-    if (p_sys->b_flush_out)
++    if (p_sys->b_flush_out || p_sys->b_decoder_dead)
+         avctx->air_api->AImage.deleteAsync(image, fence_fd);
+     else
+         QueueAImagePicture(p_dec, avctx, image, fence_fd);
+@@ -1528,6 +1528,7 @@ static void CloseDecoder(vlc_object_t *p_this)
+ {
+     decoder_t *p_dec = (decoder_t *)p_this;
+     decoder_sys_t *p_sys = p_dec->p_sys;
++    vlc_video_context *air_ctx = NULL;
+ 
+     vlc_mutex_lock(&p_sys->lock);
+     p_sys->b_decoder_dead = true;
+@@ -1545,10 +1546,7 @@ static void CloseDecoder(vlc_object_t *p_this)
+             CleanInputVideo(p_dec);
+             return;
+         }
+-        android_video_context_t *avctx =
+-            vlc_video_context_GetPrivate(p_sys->video.ctx, VLC_VIDEO_CONTEXT_AWINDOW);
+-        avctx->air_api->AImageReader.setImageListener(avctx->air, NULL);
+-        vlc_video_context_Release(p_sys->video.ctx);
++        air_ctx = p_sys->video.ctx;
+     }
+ 
+     vlc_mutex_lock(&p_sys->lock);
+@@ -1560,8 +1558,20 @@ static void CloseDecoder(vlc_object_t *p_this)
+ 
+     vlc_join(p_sys->out_thread, NULL);
+ 
++    if (air_ctx != NULL)
++    {
++        /* Not before: the flush waits for the images already on their way. */
++        android_video_context_t *avctx =
++            vlc_video_context_GetPrivate(air_ctx, VLC_VIDEO_CONTEXT_AWINDOW);
++        avctx->air_api->AImageReader.setImageListener(avctx->air, NULL);
++    }
++
+     CleanInputVideo(p_dec);
+     CleanDecoder(p_sys);
++
++    /* Last: the context owns the AImageReader that MediaCodec outputs to. */
++    if (air_ctx != NULL)
++        vlc_video_context_Release(air_ctx);
+ }
+ 
+ static int Video_ProcessOutput(decoder_t *p_dec, mc_api_out *p_out,
+@@ -1990,9 +2000,11 @@ static void *OutThread(void *data)
+             if (i_index >= 0)
+                 p_sys->api.release_out(&p_sys->api, i_index, false);
+ 
+-            /* Parse output format/buffers even when we are flushing */
+-            if (i_index != MC_API_INFO_OUTPUT_FORMAT_CHANGED
+-             && i_index != MC_API_INFO_OUTPUT_BUFFERS_CHANGED)
++            /* Parse output format/buffers even when we are flushing, but not
++             * for a closed decoder: that would open a vout. */
++            if (p_sys->b_decoder_dead
++             || (i_index != MC_API_INFO_OUTPUT_FORMAT_CHANGED
++              && i_index != MC_API_INFO_OUTPUT_BUFFERS_CHANGED))
+                 continue;
+         }
+ 
+-- 
+2.56.1
+

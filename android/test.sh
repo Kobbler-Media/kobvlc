@@ -22,3 +22,9 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$ROOT/android/test-include" -I"$VLC/c
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$AOUT" \
   "$ROOT/android/fade-test.c" "$AOUT/fade.c" -lm -o "$OUT/fade-test"
 "$OUT/fade-test"
+
+# libdvbpsi's headers are any ABI's: the test stands in for the library itself.
+CONTRIB="$(find "$VLC/../contrib" -maxdepth 2 -path '*-linux-android*/include' | head -n1)"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -isystem "$CONTRIB" -I"$VLC/demux/mpeg" \
+  "$ROOT/android/ts-section-test.c" -o "$OUT/ts-section-test"
+"$OUT/ts-section-test"
