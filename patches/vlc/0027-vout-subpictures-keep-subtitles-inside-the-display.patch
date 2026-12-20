@@ -1,0 +1,46 @@
+From 946207a89041ba20df7a1da48ce11d660c117462 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 20 Dec 2026 14:27:21 +1100
+Subject: [PATCH] vout: subpictures: keep subtitles inside the display
+
+When the picture is larger than the display (fit to its larger side, so
+its edges are cropped), subtitles placed on the picture rather than in the
+window (bitmap ones) went off the display with it. They are now moved back
+inside.
+---
+ src/video_output/vout_subpictures.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/video_output/vout_subpictures.c b/src/video_output/vout_subpictures.c
+index 1d35342b92..cfa915eb1f 100644
+--- a/src/video_output/vout_subpictures.c
++++ b/src/video_output/vout_subpictures.c
+@@ -1360,6 +1360,13 @@ static void spu_UpdateOriginalSize(spu_t *spu, subpicture_t *subpic,
+     }
+ }
+ 
++static int spu_PlaceInside(int pos, unsigned size, unsigned display)
++{
++    if (size > display) // centred, as much of it as fits
++        return ((int)display - (int)size) / 2;
++    return VLC_CLIP(pos, 0, (int)(display - size));
++}
++
+ /**
+  * This function renders all sub picture units in the list.
+  */
+@@ -1534,6 +1541,14 @@ static vlc_render_subpicture *SpuRenderSubpictures(spu_t *spu,
+                 // place the region inside the video area
+                 output_last_ptr->place.x += video_position->x;
+                 output_last_ptr->place.y += video_position->y;
++
++                // a picture larger than the display must not take its subtitles off it
++                if (subpic->b_subtitle && spu_in_full_window) {
++                    output_last_ptr->place.x = spu_PlaceInside(output_last_ptr->place.x, output_last_ptr->place.width,
++                                                               fmt_dst->i_visible_width);
++                    output_last_ptr->place.y = spu_PlaceInside(output_last_ptr->place.y, output_last_ptr->place.height,
++                                                               fmt_dst->i_visible_height);
++                }
+             }
+ 
+             if (cache_pos != NULL)

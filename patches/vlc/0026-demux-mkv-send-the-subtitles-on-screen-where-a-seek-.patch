@@ -1,0 +1,466 @@
+From af0dbb2dc3237989cacb4166139a3a1bcb2ec65d Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 20 Dec 2026 14:27:21 +1100
+Subject: [PATCH] demux: mkv: send the subtitles on screen where a seek
+ lands
+
+A seek reads from the keyframe's cluster, so a subtitle whose block came
+before it was never seen, though it is still shown at the target: after
+most seeks, and every resume, the first line was missing until the next.
+
+Muxers index subtitle blocks with their place and, mostly, duration. The
+seek now reads from there the selected tracks' blocks that started before
+the position it reads from and are still shown at the target, 16 at most.
+One without a duration lasts until its track's next.
+
+Blocks of several tracks starting together share one entry in the index,
+of which only the last track was kept: keep them all.
+---
+ modules/demux/mkv/Ebml_parser.cpp      |   8 ++
+ modules/demux/mkv/Ebml_parser.hpp      |   2 +
+ modules/demux/mkv/matroska_segment.cpp |  90 +++++++++++++-
+ modules/demux/mkv/matroska_segment.hpp |  13 ++
+ modules/demux/mkv/mkv.cpp              |   3 +-
+ modules/demux/mkv/mkv.hpp              |   4 +
+ test/modules/demux/mkv.c               | 160 ++++++++++++++++++++++++-
+ 7 files changed, 271 insertions(+), 9 deletions(-)
+
+diff --git a/modules/demux/mkv/Ebml_parser.cpp b/modules/demux/mkv/Ebml_parser.cpp
+index 84e663ff34..c4b332445a 100644
+--- a/modules/demux/mkv/Ebml_parser.cpp
++++ b/modules/demux/mkv/Ebml_parser.cpp
+@@ -86,6 +86,14 @@ void EbmlParser::Down( void )
+     mi_level++;
+ }
+ 
++void EbmlParser::JumpTo( uint64_t i_fpos )
++{
++    // Get() would go back to the end of the element it returned last
++    delete m_el[mi_level];
++    m_el[mi_level] = nullptr;
++    m_es->I_O().setFilePointer( i_fpos );
++}
++
+ void EbmlParser::Keep( void )
+ {
+     mb_keep = true;
+diff --git a/modules/demux/mkv/Ebml_parser.hpp b/modules/demux/mkv/Ebml_parser.hpp
+index c4bd5a24de..c5e2d57c60 100644
+--- a/modules/demux/mkv/Ebml_parser.hpp
++++ b/modules/demux/mkv/Ebml_parser.hpp
+@@ -41,6 +41,8 @@ class EbmlParser
+ 
+     void Up( void );
+     void Down( void );
++    /* To an element of the current level */
++    void JumpTo( uint64_t i_fpos );
+     ///< Reset the parser to the start of the Segment
+     void Reset( demux_t *p_demux );
+     EbmlElement *Get( bool allow_overshoot = true );
+diff --git a/modules/demux/mkv/matroska_segment.cpp b/modules/demux/mkv/matroska_segment.cpp
+index ec1dd9c450..27ce6d7daa 100644
+--- a/modules/demux/mkv/matroska_segment.cpp
++++ b/modules/demux/mkv/matroska_segment.cpp
+@@ -106,6 +106,7 @@ void matroska_segment_c::LoadCues( KaxCues *cues )
+         {
+             uint64_t cue_position = -1;
+             vlc_tick_t  cue_mk_time = -1;
++            std::vector<subtitle_cue_t> cue_positions; // one for each track
+ 
+             unsigned int track_id = 0;
+             bool b_invalid_cue = false;
+@@ -135,6 +136,9 @@ void matroska_segment_c::LoadCues( KaxCues *cues )
+                 }
+                 else if( MKV_IS_ID( el, KaxCueTrackPositions ) )
+                 {
++                    uint64_t cue_relative = -1;
++                    vlc_tick_t cue_duration = 0;
++
+                     eparser.Down();
+                     try
+                     {
+@@ -167,7 +171,8 @@ void matroska_segment_c::LoadCues( KaxCues *cues )
+ #if LIBMATROSKA_VERSION >= 0x010401
+                             else if( MKV_CHECKED_PTR_DECL( cuerelative, KaxCueRelativePosition, el ) )
+                             {
+-                                VLC_UNUSED( cuerelative );
++                                cuerelative->ReadData( es.I_O() );
++                                cue_relative = static_cast<uint64_t>( *cuerelative );
+                             }
+                             else if( MKV_CHECKED_PTR_DECL( cueblock, KaxCueBlockNumber, el ) )
+                             {
+@@ -179,7 +184,8 @@ void matroska_segment_c::LoadCues( KaxCues *cues )
+                             }
+                             else if( MKV_CHECKED_PTR_DECL( cueduration, KaxCueDuration, el ) )
+                             {
+-                                VLC_UNUSED( cueduration );
++                                cueduration->ReadData( es.I_O() );
++                                cue_duration = VLC_TICK_FROM_NS(static_cast<uint64_t>( *cueduration ) * i_timescale);
+                             }
+ #endif
+                             else
+@@ -196,6 +202,9 @@ void matroska_segment_c::LoadCues( KaxCues *cues )
+                         break;
+                     }
+                     eparser.Up();
++                    if( cue_relative != static_cast<uint64_t>( -1 ) )
++                        cue_positions.push_back( { track_id, cue_position, cue_relative,
++                                                   0, cue_duration } );
+                 }
+                 else
+                 {
+@@ -217,6 +226,15 @@ void matroska_segment_c::LoadCues( KaxCues *cues )
+ 
+                 _seeker.add_seekpoint( track_id,
+                     SegmentSeeker::Seekpoint( cue_position, cue_mk_time, level ) );
++
++                for( subtitle_cue_t& cue : cue_positions )
++                {
++                    tracks_map_t::const_iterator track = tracks.find( cue.i_track );
++                    if( b_invalid_cue || track == tracks.end() || track->second->fmt.i_cat != SPU_ES )
++                        continue;
++                    cue.i_start = cue_mk_time;
++                    subtitle_cues.push_back( cue );
++                }
+             }
+         }
+         else
+@@ -864,6 +882,12 @@ bool matroska_segment_c::Seek( demux_t &demuxer, vlc_tick_t i_absolute_mk_date,
+     else
+         sys.i_start_pts = sys.i_pts;
+ 
++    // blocks that will be read and decoded but discarded until this pts
++    es_out_Control( sys.demuxer.out, ES_OUT_SET_NEXT_DISPLAY_TIME, sys.i_start_pts );
++
++    SendSubtitlesShownAt( sys.i_start_pts - VLC_TICK_0 - i_mk_time_offset, i_mk_time_offset,
++                          selected_tracks, i_seek_position );
++
+     // make the jump //
+ 
+     _seeker.mkv_jump_to( *this, i_seek_position );
+@@ -873,11 +897,69 @@ bool matroska_segment_c::Seek( demux_t &demuxer, vlc_tick_t i_absolute_mk_date,
+     msg_Dbg( &sys.demuxer, "seek: preroll{ req: %" PRId64 ", start-pts: %" PRId64 ", start-fpos: %" PRIu64 "} ",
+       sys.i_start_pts, sys.i_pts, i_seek_position );
+ 
+-    // blocks that will be read and decoded but discarded until this pts
+-    es_out_Control( sys.demuxer.out, ES_OUT_SET_NEXT_DISPLAY_TIME, sys.i_start_pts );
+     return true;
+ }
+ 
++/* A subtitle that started before the position read from, and is still shown at
++ * the seek target, would be missed: the index tells where its block is. */
++void matroska_segment_c::SendSubtitlesShownAt( vlc_tick_t i_mk_date, vlc_tick_t i_mk_time_offset,
++                                               SegmentSeeker::track_ids_t const& selected,
++                                               SegmentSeeker::fptr_t i_read_from )
++{
++    /* Typeset subtitles can have hundreds of blocks on screen at once, each a
++     * read away from the others. */
++    static constexpr size_t MAX_BLOCKS = 16;
++
++    std::vector<subtitle_cue_t> shown;
++    for( subtitle_cue_t const& cue : subtitle_cues )
++    {
++        if( cue.i_start >= i_mk_date ||
++            std::find( selected.begin(), selected.end(), cue.i_track ) == selected.end() )
++            continue;
++        /* Without a duration, as bitmap ones often are, it lasts until the track's next. */
++        shown.erase( std::remove_if( shown.begin(), shown.end(), [&cue]( subtitle_cue_t const& s ) {
++            return s.i_track == cue.i_track && s.i_duration == 0;
++        } ), shown.end() );
++        if( cue.i_duration == 0 || cue.i_start + cue.i_duration > i_mk_date )
++            shown.push_back( cue );
++    }
++    if( shown.size() > MAX_BLOCKS )
++        shown.erase( shown.begin(), shown.end() - MAX_BLOCKS );
++
++    for( subtitle_cue_t const& cue : shown )
++    {
++        if( cue.i_cluster_fpos > i_read_from )
++            continue;
++        _seeker.mkv_jump_to( *this, cue.i_cluster_fpos );
++        if( cluster == NULL )
++            return;
++
++        const uint64_t i_fpos = cluster->GetDataStart() + cue.i_relative_fpos;
++        if( i_fpos >= i_read_from )
++            continue;
++        ep.JumpTo( i_fpos );
++
++        KaxBlock *block;
++        KaxSimpleBlock *simpleblock;
++        KaxBlockAdditions *additions;
++        uint64_t i_duration;
++        bool b_key_picture, b_discardable_picture;
++        if( BlockGet( block, simpleblock, additions,
++                      &b_key_picture, &b_discardable_picture, &i_duration ) )
++            continue;
++
++        const mkv_track_t *p_track = FindTrackByBlock( block, simpleblock );
++        /* One of unknown duration dated before the target would be dropped as already over. */
++        const vlc_tick_t i_start = cue.i_duration == 0 ? i_mk_date : cue.i_start;
++        if( p_track != NULL && p_track->i_number == cue.i_track )
++            BlockDecode( &sys.demuxer, block, simpleblock, additions,
++                         VLC_TICK_0 + i_start + i_mk_time_offset, i_duration,
++                         b_key_picture, b_discardable_picture );
++        delete block;
++        delete additions;
++    }
++}
++
+ 
+ mkv_track_t * matroska_segment_c::FindTrackByBlock(
+                                              const KaxBlock *p_block, const KaxSimpleBlock *p_simpleblock )
+diff --git a/modules/demux/mkv/matroska_segment.hpp b/modules/demux/mkv/matroska_segment.hpp
+index 49ab67c701..a811a38c45 100644
+--- a/modules/demux/mkv/matroska_segment.hpp
++++ b/modules/demux/mkv/matroska_segment.hpp
+@@ -187,6 +187,19 @@ public:
+     }
+ 
+ private:
++    struct subtitle_cue_t
++    {
++        mkv_track_t::track_id_t i_track;
++        uint64_t                i_cluster_fpos;
++        uint64_t                i_relative_fpos; /*< of the block, in the cluster's data */
++        vlc_tick_t              i_start;
++        vlc_tick_t              i_duration; /*< 0 when the index does not tell */
++    };
++    std::vector<subtitle_cue_t> subtitle_cues;
++
++    void SendSubtitlesShownAt( vlc_tick_t i_mk_date, vlc_tick_t i_mk_time_offset,
++                               SegmentSeeker::track_ids_t const& selected,
++                               SegmentSeeker::fptr_t i_read_from );
+     void LoadCues( KaxCues *cues );
+     void LoadTags( KaxTags *tags );
+     bool LoadSeekHeadItem( const EbmlCallbacks & ClassInfos, int64_t i_element_position );
+diff --git a/modules/demux/mkv/mkv.cpp b/modules/demux/mkv/mkv.cpp
+index d4eff703f3..2cdb3892f9 100644
+--- a/modules/demux/mkv/mkv.cpp
++++ b/modules/demux/mkv/mkv.cpp
+@@ -534,8 +534,7 @@ static void ReleaseVpxAlpha(void *opaque)
+     delete alpha;
+ }
+ 
+-/* Needed by matroska_segment::Seek() and Seek */
+-static void BlockDecode( demux_t *p_demux, KaxBlock *block, KaxSimpleBlock *simpleblock,
++void BlockDecode( demux_t *p_demux, KaxBlock *block, KaxSimpleBlock *simpleblock,
+                   const KaxBlockAdditions *additions,
+                   vlc_tick_t i_pts, uint64_t i_duration, bool b_key_picture,
+                   bool b_discardable_picture )
+diff --git a/modules/demux/mkv/mkv.hpp b/modules/demux/mkv/mkv.hpp
+index a97af755ea..03aae06a0d 100644
+--- a/modules/demux/mkv/mkv.hpp
++++ b/modules/demux/mkv/mkv.hpp
+@@ -246,6 +246,10 @@ class mkv_track_t
+         vlc_tick_t i_codec_delay;
+ };
+ 
++void BlockDecode( demux_t *, KaxBlock *, KaxSimpleBlock *, const KaxBlockAdditions *,
++                  vlc_tick_t i_pts, uint64_t i_duration, bool b_key_picture,
++                  bool b_discardable_picture );
++
+ } // namespace
+ 
+ #endif /* _MKV_HPP_ */
+diff --git a/test/modules/demux/mkv.c b/test/modules/demux/mkv.c
+index 1e08b1dde6..91f48bbb3c 100644
+--- a/test/modules/demux/mkv.c
++++ b/test/modules/demux/mkv.c
+@@ -92,25 +92,137 @@ static const unsigned char clip[] = {
+   0xf1, 0x82, 0x01, 0xc4, 0xf0, 0x81, 0x09
+ };
+ 
++/* Two seconds of 16x16 H.264 at 5fps with a keyframe each second, in a cluster
++ * each, and two tracks with a subtitle shown from 500 to 1500ms, from
++ *   ffmpeg -f lavfi -i color=black:size=16x16:rate=5:duration=2 -i cue.srt
++ *     -i cue.srt -map 0 -map 1 -map 2 -c:v libx264 -x264-params bframes=0:keyint=5:scenecut=0
++ *     -bsf:v filter_units=remove_types=6 -c:s srt -cluster_time_limit 900
++ *     -fflags +bitexact -flags:v +bitexact -map_metadata -1 */
++static const unsigned char subtitled_clip[] = {
++  0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81,
++  0x01, 0x42, 0xf2, 0x81, 0x04, 0x42, 0xf3, 0x81, 0x08, 0x42, 0x82, 0x88,
++  0x6d, 0x61, 0x74, 0x72, 0x6f, 0x73, 0x6b, 0x61, 0x42, 0x87, 0x81, 0x04,
++  0x42, 0x85, 0x81, 0x02, 0x18, 0x53, 0x80, 0x67, 0x01, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x04, 0x32, 0x11, 0x4d, 0x9b, 0x74, 0xc0, 0xbf, 0x84, 0x90,
++  0xe4, 0xe1, 0xc0, 0x4d, 0xbb, 0x8b, 0x53, 0xab, 0x84, 0x15, 0x49, 0xa9,
++  0x66, 0x53, 0xac, 0x81, 0xa1, 0x4d, 0xbb, 0x8b, 0x53, 0xab, 0x84, 0x16,
++  0x54, 0xae, 0x6b, 0x53, 0xac, 0x81, 0xcc, 0x4d, 0xbb, 0x8c, 0x53, 0xab,
++  0x84, 0x12, 0x54, 0xc3, 0x67, 0x53, 0xac, 0x82, 0x01, 0xd5, 0x4d, 0xbb,
++  0x8c, 0x53, 0xab, 0x84, 0x1c, 0x53, 0xbb, 0x6b, 0x53, 0xac, 0x82, 0x03,
++  0xde, 0xec, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x53, 0x00, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x49, 0xa9,
++  0x66, 0xa6, 0xbf, 0x84, 0x94, 0x16, 0xba, 0x52, 0x2a, 0xd7, 0xb1, 0x83,
++  0x0f, 0x42, 0x40, 0x4d, 0x80, 0x84, 0x4c, 0x61, 0x76, 0x66, 0x57, 0x41,
++  0x84, 0x4c, 0x61, 0x76, 0x66, 0x44, 0x89, 0x88, 0x40, 0x9f, 0x40, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x16, 0x54, 0xae, 0x6b, 0x41, 0x03, 0xbf, 0x84,
++  0x51, 0x95, 0xf7, 0x45, 0xae, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x87, 0xd7, 0x81, 0x01, 0x73, 0xc5, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x01, 0x9c, 0x81, 0x00, 0x22, 0xb5, 0x9c, 0x83, 0x75, 0x6e,
++  0x64, 0x88, 0x81, 0x00, 0x86, 0x8f, 0x56, 0x5f, 0x4d, 0x50, 0x45, 0x47,
++  0x34, 0x2f, 0x49, 0x53, 0x4f, 0x2f, 0x41, 0x56, 0x43, 0x83, 0x81, 0x01,
++  0x23, 0xe3, 0x83, 0x84, 0x0b, 0xeb, 0xc2, 0x00, 0xe0, 0x90, 0xb0, 0x81,
++  0x10, 0xba, 0x81, 0x10, 0x9a, 0x81, 0x02, 0x55, 0xb0, 0x84, 0x55, 0xb9,
++  0x81, 0x01, 0x55, 0xee, 0x81, 0x00, 0xec, 0x01, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x02, 0x00, 0x00, 0x63, 0xa2, 0xac, 0x01, 0x64, 0x00, 0x0a,
++  0xff, 0xe1, 0x00, 0x17, 0x67, 0x64, 0x00, 0x0a, 0xac, 0xb2, 0x3d, 0x80,
++  0x88, 0x00, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x00, 0x50, 0x78,
++  0x91, 0x32, 0x40, 0x01, 0x00, 0x06, 0x68, 0xeb, 0xc3, 0xcb, 0x22, 0xc0,
++  0xfd, 0xf8, 0xf8, 0x00, 0xae, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x2c, 0xd7, 0x81, 0x02, 0x73, 0xc5, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x02, 0x9c, 0x81, 0x00, 0x22, 0xb5, 0x9c, 0x83, 0x75, 0x6e,
++  0x64, 0x86, 0x8b, 0x53, 0x5f, 0x54, 0x45, 0x58, 0x54, 0x2f, 0x55, 0x54,
++  0x46, 0x38, 0x83, 0x81, 0x11, 0x55, 0xee, 0x81, 0x00, 0xae, 0x01, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x2f, 0xd7, 0x81, 0x03, 0x73, 0xc5, 0x88,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x9c, 0x81, 0x00, 0x22,
++  0xb5, 0x9c, 0x83, 0x75, 0x6e, 0x64, 0x88, 0x81, 0x00, 0x86, 0x8b, 0x53,
++  0x5f, 0x54, 0x45, 0x58, 0x54, 0x2f, 0x55, 0x54, 0x46, 0x38, 0x83, 0x81,
++  0x11, 0x55, 0xee, 0x81, 0x00, 0x12, 0x54, 0xc3, 0x67, 0x40, 0xf1, 0xbf,
++  0x84, 0x08, 0x35, 0xc1, 0x38, 0x73, 0x73, 0xce, 0x63, 0xc0, 0x8b, 0x63,
++  0xc5, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x67, 0xc8,
++  0x99, 0x45, 0xa3, 0x87, 0x45, 0x4e, 0x43, 0x4f, 0x44, 0x45, 0x52, 0x44,
++  0x87, 0x8c, 0x4c, 0x61, 0x76, 0x63, 0x20, 0x6c, 0x69, 0x62, 0x78, 0x32,
++  0x36, 0x34, 0x67, 0xc8, 0xa1, 0x45, 0xa3, 0x88, 0x44, 0x55, 0x52, 0x41,
++  0x54, 0x49, 0x4f, 0x4e, 0x44, 0x87, 0x93, 0x30, 0x30, 0x3a, 0x30, 0x30,
++  0x3a, 0x30, 0x32, 0x2e, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30,
++  0x30, 0x00, 0x73, 0x73, 0xca, 0x63, 0xc0, 0x8b, 0x63, 0xc5, 0x88, 0x00,
++  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x67, 0xc8, 0x95, 0x45, 0xa3,
++  0x87, 0x45, 0x4e, 0x43, 0x4f, 0x44, 0x45, 0x52, 0x44, 0x87, 0x88, 0x4c,
++  0x61, 0x76, 0x63, 0x20, 0x73, 0x72, 0x74, 0x67, 0xc8, 0xa1, 0x45, 0xa3,
++  0x88, 0x44, 0x55, 0x52, 0x41, 0x54, 0x49, 0x4f, 0x4e, 0x44, 0x87, 0x93,
++  0x30, 0x30, 0x3a, 0x30, 0x30, 0x3a, 0x30, 0x31, 0x2e, 0x35, 0x30, 0x30,
++  0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00, 0x73, 0x73, 0xca, 0x63, 0xc0,
++  0x8b, 0x63, 0xc5, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
++  0x67, 0xc8, 0x95, 0x45, 0xa3, 0x87, 0x45, 0x4e, 0x43, 0x4f, 0x44, 0x45,
++  0x52, 0x44, 0x87, 0x88, 0x4c, 0x61, 0x76, 0x63, 0x20, 0x73, 0x72, 0x74,
++  0x67, 0xc8, 0xa1, 0x45, 0xa3, 0x88, 0x44, 0x55, 0x52, 0x41, 0x54, 0x49,
++  0x4f, 0x4e, 0x44, 0x87, 0x93, 0x30, 0x30, 0x3a, 0x30, 0x30, 0x3a, 0x30,
++  0x31, 0x2e, 0x35, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x00,
++  0x1f, 0x43, 0xb6, 0x75, 0x40, 0x92, 0xbf, 0x84, 0x68, 0xd2, 0x81, 0xbe,
++  0xe7, 0x81, 0x00, 0xa3, 0x96, 0x81, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
++  0x0e, 0x65, 0x88, 0x84, 0x04, 0x7f, 0xfe, 0xf7, 0x88, 0x1f, 0x32, 0xcb,
++  0x6f, 0x9c, 0x79, 0xa3, 0x90, 0x81, 0x00, 0xc8, 0x00, 0x00, 0x00, 0x00,
++  0x08, 0x41, 0x9a, 0x3b, 0x10, 0x47, 0xff, 0xfe, 0xe0, 0xa3, 0x93, 0x81,
++  0x01, 0x90, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x41, 0x9a, 0x4f, 0x08, 0x64,
++  0xca, 0x61, 0x04, 0x7f, 0xfe, 0xe1, 0xa0, 0x8d, 0xa1, 0x87, 0x82, 0x01,
++  0xf4, 0x00, 0x43, 0x55, 0x45, 0x9b, 0x82, 0x03, 0xe8, 0xa0, 0x8d, 0xa1,
++  0x87, 0x83, 0x01, 0xf4, 0x00, 0x43, 0x55, 0x45, 0x9b, 0x82, 0x03, 0xe8,
++  0xa3, 0x94, 0x81, 0x02, 0x58, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x41, 0x9a,
++  0x72, 0x78, 0x43, 0xc9, 0x94, 0xc0, 0x82, 0x3f, 0xfe, 0xe0, 0xa3, 0x94,
++  0x81, 0x03, 0x20, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x41, 0x9a, 0x92, 0x78,
++  0x43, 0xc9, 0x94, 0xc0, 0x82, 0x3f, 0xfe, 0xe1, 0x1f, 0x43, 0xb6, 0x75,
++  0xf5, 0xbf, 0x84, 0x28, 0xad, 0x59, 0x3a, 0xe7, 0x82, 0x03, 0xe8, 0xa3,
++  0x96, 0x81, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x0e, 0x65, 0x88, 0x82,
++  0x01, 0x4f, 0xfe, 0xf7, 0xc7, 0x4f, 0xc0, 0xa6, 0xea, 0xdc, 0x27, 0xa3,
++  0x90, 0x81, 0x00, 0xc8, 0x00, 0x00, 0x00, 0x00, 0x08, 0x41, 0x9a, 0x3b,
++  0x10, 0x47, 0xff, 0xfe, 0xe1, 0xa3, 0x93, 0x81, 0x01, 0x90, 0x00, 0x00,
++  0x00, 0x00, 0x0b, 0x41, 0x9a, 0x4f, 0x08, 0x64, 0xca, 0x61, 0x04, 0x7f,
++  0xfe, 0xe1, 0xa3, 0x94, 0x81, 0x02, 0x58, 0x00, 0x00, 0x00, 0x00, 0x0c,
++  0x41, 0x9a, 0x72, 0x78, 0x43, 0xc9, 0x94, 0xc0, 0x82, 0x1f, 0xfe, 0xe0,
++  0xa3, 0x94, 0x81, 0x03, 0x20, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x41, 0x9a,
++  0x92, 0x78, 0x43, 0xc9, 0x94, 0xc0, 0x87, 0xff, 0xfe, 0xe0, 0x1c, 0x53,
++  0xbb, 0x6b, 0xcf, 0xbf, 0x84, 0x96, 0x8b, 0x7a, 0x09, 0xbb, 0x8f, 0xb3,
++  0x81, 0x00, 0xb7, 0x8a, 0xf7, 0x81, 0x01, 0xf1, 0x82, 0x02, 0xcc, 0xf0,
++  0x81, 0x09, 0xbb, 0xa4, 0xb3, 0x82, 0x01, 0xf4, 0xb7, 0x8e, 0xf7, 0x81,
++  0x02, 0xf1, 0x82, 0x02, 0xcc, 0xf0, 0x81, 0x48, 0xb2, 0x82, 0x03, 0xe8,
++  0xb7, 0x8e, 0xf7, 0x81, 0x03, 0xf1, 0x82, 0x02, 0xcc, 0xf0, 0x81, 0x57,
++  0xb2, 0x82, 0x03, 0xe8, 0xbb, 0x90, 0xb3, 0x82, 0x03, 0xe8, 0xb7, 0x8a,
++  0xf7, 0x81, 0x01, 0xf1, 0x82, 0x03, 0x64, 0xf0, 0x81, 0x0a
++};
++
+ struct pcr_out
+ {
+     es_out_t out;
+     vlc_tick_t pcr;
+     vlc_tick_t max_step;
++    unsigned subtitles;
++    vlc_tick_t subtitle_pts;
+ };
+ 
++static char subtitle_es;
++
+ static es_out_id_t *
+ EsOutAdd(es_out_t *out, input_source_t *in, const es_format_t *fmt)
+ {
+-    (void) out; (void) in; (void) fmt;
++    (void) out; (void) in;
+     static char id;
+-    return (es_out_id_t *) &id;
++    return (es_out_id_t *) (fmt->i_cat == SPU_ES ? &subtitle_es : &id);
+ }
+ 
+ static int
+ EsOutSend(es_out_t *out, es_out_id_t *id, block_t *block)
+ {
+-    (void) out; (void) id;
++    struct pcr_out *ctx = container_of(out, struct pcr_out, out);
++    if (id == (es_out_id_t *) &subtitle_es)
++    {
++        ctx->subtitles++;
++        ctx->subtitle_pts = block->i_pts;
++    }
+     block_Release(block);
+     return VLC_SUCCESS;
+ }
+@@ -159,6 +271,43 @@ static const struct es_out_callbacks cbs = {
+     .destroy = EsOutDestroy,
+ };
+ 
++static void
++test_seek_into_a_subtitle(vlc_object_t *obj, bool precise, bool durations)
++{
++    static const unsigned char cue_duration[] = { 0xb2, 0x82, 0x03, 0xe8 };
++    unsigned char clip_read[sizeof (subtitled_clip)];
++    memcpy(clip_read, subtitled_clip, sizeof (subtitled_clip));
++    unsigned blanked = 0;
++    for (size_t i = 0; !durations && i + 4 <= sizeof (clip_read); i++)
++        if (memcmp(&clip_read[i], cue_duration, 4) == 0)
++        {
++            clip_read[i] = 0xec; /* Void */
++            blanked++;
++        }
++    assert(durations || blanked == 2);
++
++    stream_t *s = vlc_stream_MemoryNew(obj, clip_read, sizeof (clip_read), true);
++    assert(s != NULL);
++    struct pcr_out ctx = { .out.cbs = &cbs, .pcr = VLC_TICK_INVALID };
++    demux_t *demux = demux_New(obj, "mkv_trusted", "vlc://nop", s, &ctx.out);
++    assert(demux != NULL);
++
++    int ret = demux_Control(demux, DEMUX_SET_TIME, VLC_TICK_FROM_MS(1200),
++                            precise);
++    assert(ret == VLC_SUCCESS);
++    while (demux_Demux(demux) == VLC_DEMUXER_SUCCESS)
++        ;
++    demux_Delete(demux);
++
++    /* Read from the keyframe at 1s, its block is behind. */
++    fprintf(stderr, "%u subtitles after a %s seek%s\n", ctx.subtitles,
++            precise ? "precise" : "fast",
++            durations ? "" : ", without durations in the index");
++    assert(ctx.subtitles == 2);
++    vlc_tick_t pts = VLC_TICK_FROM_MS(durations ? 500 : precise ? 1200 : 1000);
++    assert(llabs(ctx.subtitle_pts - VLC_TICK_0 - pts) <= 1);
++}
++
+ int main(void)
+ {
+     test_init();
+@@ -178,6 +327,11 @@ int main(void)
+     while (demux_Demux(demux) == VLC_DEMUXER_SUCCESS)
+         ;
+     demux_Delete(demux);
++
++    test_seek_into_a_subtitle(obj, false, true);
++    test_seek_into_a_subtitle(obj, true, true);
++    test_seek_into_a_subtitle(obj, false, false);
++    test_seek_into_a_subtitle(obj, true, false);
+     libvlc_release(vlc);
+ 
+     /* The PCR follows the frames as they are decoded, not as they are shown. */
