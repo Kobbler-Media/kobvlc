@@ -5,7 +5,7 @@
 #   bodyjar/build.sh <rust target> <prefix>
 #
 # Builds BODYJAR_COMMIT out of the checkout at BODYJAR_DIR, or the tree at BODYJAR_SRC as it
-# stands. Android targets need cargo-ndk and ANDROID_NDK_HOME.
+# stands. A static library needs no linker, so neither do the targets need their SDK.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,14 +26,13 @@ if [ -z "${BODYJAR_SRC:-}" ]; then
   fi
 fi
 
-CARGO=(cargo)
 LIBS="-lm"
 case "$TARGET" in
-  *-linux-android*) CARGO=(cargo ndk -t "$TARGET" -P 21); LIBS="-llog -ldl -lm" ;;
+  *-linux-android*) LIBS="-llog -ldl -lm" ;;
   *-linux-gnu) LIBS="-lgcc_s -lpthread -ldl -lm" ;;
 esac
 TARGET_DIR="$WORK/bodyjar-target"
-(cd "$BODYJAR_SRC" && "${CARGO[@]}" rustc --release --locked -p bodyjar-bluray --lib --crate-type staticlib \
+(cd "$BODYJAR_SRC" && cargo rustc --release --locked -p bodyjar-bluray --lib --crate-type staticlib \
   --target "$TARGET" --target-dir "$TARGET_DIR")
 
 mkdir -p "$PREFIX/include" "$PREFIX/lib/pkgconfig"

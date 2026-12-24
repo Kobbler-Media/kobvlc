@@ -82,7 +82,7 @@ like, left out of every build. See the file for the list and the reasoning.
 
 Every build needs Rust with the platform's targets, and a bodyjar checkout holding
 `BODYJAR_COMMIT` at `BODYJAR_DIR` (default `../../bodyjar`), or a source tree at
-`BODYJAR_SRC`. Android also needs cargo-ndk and `ANDROID_NDK_HOME`.
+`BODYJAR_SRC`.
 
 Needs Docker (iOS: a Mac with Xcode instead, a Python 3.10+ for VLC's meson and a GNU make
 4.3+, as `KOBVLC_PYTHON` and `KOBVLC_MAKE` when the first `python3` and `make` on the
