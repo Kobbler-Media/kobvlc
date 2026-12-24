@@ -1,0 +1,90 @@
+From 47a926b9f8b63cfabc9a3534121b35e91108a87d Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Fri, 25 Dec 2026 09:24:55 +1100
+Subject: [PATCH] nvdec: keep the decoder's data while the decoder uses it
+
+Releasing a pool freed the decoder's own data with it. That is right when the decoder
+has closed and its last picture comes back, but a new video sequence also releases the
+pool, and with no picture out the decoder then went on with freed memory. A disc going
+from its menu to its film does this within one stream and crashed.
+
+The decoder and each pool now hold a reference.
+---
+ modules/hw/nvdec/nvdec.c | 24 +++++++++++++++++-------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/modules/hw/nvdec/nvdec.c b/modules/hw/nvdec/nvdec.c
+index 9a33af92ed..c781a4049b 100644
+--- a/modules/hw/nvdec/nvdec.c
++++ b/modules/hw/nvdec/nvdec.c
+@@ -34,6 +34,7 @@
+ #include "nvdec_fmt.h"
+ #include "nvdec_priv.h"
+ #include "hw_pool.h"
++#include <vlc_atomic.h>
+ 
+ #ifndef CU_DEVICE_ATTRIBUTE_TEXTURE_ALIGNMENT
+ # define CU_DEVICE_ATTRIBUTE_TEXTURE_ALIGNMENT 14
+@@ -117,8 +118,20 @@ struct nvdec_ctx {
+     hw_pool_owner_t             pool_owner;
+ 
+     vlc_video_context           *vctx_out;
++
++    // The decoder, and every pool still holding buffers: pictures outlive the decoder, and
++    // a new sequence replaces the pool under it.
++    vlc_atomic_rc_t             rc;
+ };
+ 
++static void ReleaseSys(nvdec_ctx_t *p_sys)
++{
++    if (!vlc_atomic_rc_dec(&p_sys->rc))
++        return;
++    cuvid_free_functions(&p_sys->cuvidFunctions);
++    free(p_sys);
++}
++
+ #define CALL_CUDA_DEC(func, ...) CudaCheckErr(VLC_OBJECT(p_dec),  devsys->cudaFunctions, devsys->cudaFunctions->func(__VA_ARGS__), #func)
+ #define CALL_CUDA_DEV(func, ...) CudaCheckErr(VLC_OBJECT(device), p_sys->cudaFunctions, p_sys->cudaFunctions->func(__VA_ARGS__), #func)
+ #define CALL_CUVID(func, ...)    CudaCheckErr(VLC_OBJECT(p_dec),  p_sys->devsys->cudaFunctions, p_sys->cuvidFunctions->func(__VA_ARGS__), #func)
+@@ -131,8 +144,7 @@ static void PoolRelease(hw_pool_owner_t *owner, void *buffers[], size_t pics_cou
+     nvdec_ctx_t *p_sys = container_of(owner, nvdec_ctx_t, pool_owner);
+     for (size_t i=0; i < pics_count; i++)
+         p_sys->devsys->cudaFunctions->cuMemFree( (CUdeviceptr)buffers[i] );
+-    cuvid_free_functions(&p_sys->cuvidFunctions);
+-    free(p_sys);
++    ReleaseSys(p_sys);
+ }
+ 
+ static void nvdec_picture_CtxDestroy(struct picture_context_t *picctx)
+@@ -390,6 +402,7 @@ static int CUDAAPI HandleVideoSequence(void *p_opaque, CUVIDEOFORMAT *p_format)
+             void *bufferPtr[ARRAY_SIZE(outputDevicePtr)];
+             for (size_t i=0; i<ARRAY_SIZE(outputDevicePtr); i++)
+                 bufferPtr[i] = (void*)(uintptr_t)outputDevicePtr[i];
++            vlc_atomic_rc_inc(&p_sys->rc);
+             p_sys->out_pool = hw_pool_Create(&p_sys->pool_owner,
+                                              &p_dec->fmt_out.video, p_sys->vctx_out,
+                                              bufferPtr, ARRAY_SIZE(outputDevicePtr));
+@@ -805,6 +818,7 @@ static int OpenDecoder(vlc_object_t *p_this)
+         goto early_exit;
+ 
+     p_dec->p_sys = p_sys;
++    vlc_atomic_rc_init(&p_sys->rc);
+ 
+     switch (p_dec->fmt_in->i_codec) {
+         case VLC_CODEC_H264:
+@@ -1082,11 +1096,7 @@ static void CloseDecoder(vlc_object_t *p_this)
+         hxxx_helper_clean(&p_sys->hh);
+     if (p_sys->out_pool)
+         hw_pool_Release(p_sys->out_pool);
+-    else
+-    {
+-        cuvid_free_functions(&p_sys->cuvidFunctions);
+-        free(p_dec->p_sys);
+-    }
++    ReleaseSys(p_sys);
+ }
+ 
+ /** Decoder Device **/
+-- 
+2.56.1
+

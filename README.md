@@ -60,6 +60,8 @@ Everything VideoLAN publishes stays theirs. This repo only holds what differs.
 | subpictures: keep subtitles inside the display | With the picture larger than the display (cropped to fill, or its black bars trimmed), bitmap subtitles, which are placed on the picture, went off the edge with it. They now move back inside. |
 | contrib: bluray: take libbluray from a prefix | Puts bodyjar where the contribs keep libbluray. |
 | bluray: flag the current title as a menu while one is on screen | libbluray's menu event stopped at the access, so a player could not tell whether the arrow keys were for the disc or for its own controls. The current title carries the menu flag exactly while a menu is up. |
+| bluray: read less at a time while menus run | Menus and their events are only noticed between reads, and a big read of a menu's quiet background took seconds to play out. |
+| nvdec: keep the decoder's data while the decoder uses it | Going from a disc's menu to its film crashed: the new video format released the old picture pool, and the decoder's own data with it. The decoder and each pool now hold a reference. |
 
 `patches/libvlcjni/`:
 

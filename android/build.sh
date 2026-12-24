@@ -23,7 +23,7 @@ declare -A TRIPLETS=(
   [x86]=i686-linux-android [x86_64]=x86_64-linux-android
 )
 declare -A RUST_TARGETS=(
-  [arm64]=aarch64-linux-android [arm]=armv7-linux-androideabi
+  [arm64]=aarch64-linux-android [arm]=thumbv7neon-linux-androideabi
   [x86]=i686-linux-android [x86_64]=x86_64-linux-android
 )
 

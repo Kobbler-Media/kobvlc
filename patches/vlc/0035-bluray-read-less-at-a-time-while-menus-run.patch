@@ -1,0 +1,45 @@
+From 2b0e467335b6c1bc1c8d1b80b1b41f22211cb702 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Fri, 25 Dec 2026 09:12:14 +1100
+Subject: [PATCH] bluray: read less at a time while menus run
+
+Events and overlays are only looked at between reads, so ten units of a menu's
+quiet background put seconds between a menu appearing and the player hearing of
+it. One unit at a time shortens that. It does not end it: after a clip change the
+input still reads ahead without pacing until its clock starts.
+---
+ modules/access/bluray.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/modules/access/bluray.c b/modules/access/bluray.c
+index c0463ec07e..37f14e0f7d 100644
+--- a/modules/access/bluray.c
++++ b/modules/access/bluray.c
+@@ -3114,18 +3114,21 @@ static int blurayDemux(demux_t *p_demux)
+         }
+     }
+ 
+-    block_t *p_block = block_Alloc(BD_READ_SIZE);
++    /* Events and overlays wait for the next read, and ten units of a menu's quiet
++     * background can be seconds of it. */
++    const int i_read = p_sys->b_menu ? BD_CLUSTER_SIZE : BD_READ_SIZE;
++    block_t *p_block = block_Alloc(i_read);
+     if (!p_block)
+         return VLC_DEMUXER_EGENERIC;
+ 
+     int nread;
+ 
+     if (p_sys->b_menu == false) {
+-        nread = bd_read(p_sys->bluray, p_block->p_buffer, BD_READ_SIZE);
++        nread = bd_read(p_sys->bluray, p_block->p_buffer, i_read);
+         while (bd_get_event(p_sys->bluray, &e))
+             blurayHandleEvent(p_demux, &e, false);
+     } else {
+-        nread = bd_read_ext(p_sys->bluray, p_block->p_buffer, BD_READ_SIZE, &e);
++        nread = bd_read_ext(p_sys->bluray, p_block->p_buffer, i_read, &e);
+         while (e.event != BD_EVENT_NONE) {
+             blurayHandleEvent(p_demux, &e, false);
+             bd_get_event(p_sys->bluray, &e);
+-- 
+2.56.1
+
