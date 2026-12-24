@@ -59,6 +59,7 @@ Everything VideoLAN publishes stays theirs. This repo only holds what differs.
 | android: utils: keep the AImage and ASurfaceControl functions loaded | Stopping a video and starting another could crash the app. Android reports back on the last picture up to a second after the stop, and VLC then read the functions to call from the old window's freed memory. They are now loaded once for the whole process. |
 | subpictures: keep subtitles inside the display | With the picture larger than the display (cropped to fill, or its black bars trimmed), bitmap subtitles, which are placed on the picture, went off the edge with it. They now move back inside. |
 | contrib: bluray: take libbluray from a prefix | Puts bodyjar where the contribs keep libbluray. |
+| bluray: flag the current title as a menu while one is on screen | libbluray's menu event stopped at the access, so a player could not tell whether the arrow keys were for the disc or for its own controls. The current title carries the menu flag exactly while a menu is up. |
 
 `patches/libvlcjni/`:
 

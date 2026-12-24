@@ -1,0 +1,70 @@
+From 384a6b2bd8132121b4b9392ea72ce2da26447ff1 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Fri, 25 Dec 2026 08:36:55 +1100
+Subject: [PATCH] bluray: flag the current title as a menu while one is on
+ screen
+
+BD_EVENT_MENU went no further than the access, so a player could not tell
+whether the arrow keys should move a disc's highlight or its own controls.
+The top menu's title was flagged as a menu for good, which is no answer:
+a disc may play its film from there, and a popup menu opens over any title.
+
+The current title now carries INPUT_TITLE_MENU exactly while the disc has a
+menu up, and the title list is sent again when that changes.
+---
+ modules/access/bluray.c | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/modules/access/bluray.c b/modules/access/bluray.c
+index 2373f708e3..c0463ec07e 100644
+--- a/modules/access/bluray.c
++++ b/modules/access/bluray.c
+@@ -2252,6 +2252,29 @@ static void blurayInitTitles(demux_t *p_demux, uint32_t menu_titles)
+         p_sys->pp_title[p_sys->i_main_title]->i_flags |= INPUT_TITLE_MAIN;
+ }
+ 
++/* The current title is flagged as a menu while one is on screen, which is how a player
++ * can tell; the top menu's title may well play a film. */
++static void blurayFlagMenu(demux_sys_t *p_sys)
++{
++    if (!p_sys->b_menu)
++        return;
++
++    bool b_changed = false;
++    for (unsigned int i = 0; i < p_sys->i_title; i++) {
++        input_title_t *t = p_sys->pp_title[i];
++        const bool b_menu = i == p_sys->cur_title ? p_sys->b_menu_open : i == 0;
++
++        if (!(t->i_flags & INPUT_TITLE_MENU) == !b_menu)
++            continue;
++        t->i_flags ^= INPUT_TITLE_MENU;
++        b_changed = true;
++    }
++
++    /* A new list selects its first title until told otherwise. */
++    if (b_changed)
++        p_sys->updates |= INPUT_UPDATE_TITLE_LIST | INPUT_UPDATE_TITLE | INPUT_UPDATE_SEEKPOINT;
++}
++
+ static void blurayRestartParser(demux_t *p_demux, bool b_flush, bool b_random_access)
+ {
+     /*
+@@ -2917,6 +2940,7 @@ static void blurayHandleEvent(demux_t *p_demux, const BD_EVENT *e, bool b_delaye
+         setTitleInfo(p_sys, NULL);
+         /* reset title infos here ? */
+         p_sys->updates |= INPUT_UPDATE_TITLE | INPUT_UPDATE_SEEKPOINT;
++        blurayFlagMenu(p_sys);
+         /* might be BD-J title with no video */
+         break;
+     case BD_EVENT_PLAYLIST:
+@@ -2960,6 +2984,7 @@ static void blurayHandleEvent(demux_t *p_demux, const BD_EVENT *e, bool b_delaye
+ #endif
+     case BD_EVENT_MENU:
+         p_sys->b_menu_open = e->param;
++        blurayFlagMenu(p_sys);
+         break;
+     case BD_EVENT_POPUP:
+         p_sys->b_popup_available = e->param;
+-- 
+2.56.1
+
