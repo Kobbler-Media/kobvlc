@@ -27,6 +27,8 @@ LIBS=(c++ iconv)
 git -C "$SRC" cat-file -e "$VLC_COMMIT" 2>/dev/null || git -C "$SRC" fetch -q origin "$VLC_COMMIT"
 git -C "$SRC" am --abort 2>/dev/null || true
 git -C "$SRC" reset -q --hard "$VLC_COMMIT"
+# VideoLAN names its contribs after the last commit that touched them, so ahead of our patches.
+CONTRIB_SHA="$(cd "$SRC" && extras/ci/get-contrib-sha.sh ios-arm64)"
 "${GIT_AS_BUILD[@]}" -C "$SRC" am -q "$ROOT"/patches/vlc/*.patch
 MIN_IOS="$(sed -n 's/^export VLC_DEPLOYMENT_TARGET_IOS_arm64="\(.*\)"/\1/p' "$SRC/extras/package/apple/build.conf")"
 
@@ -37,8 +39,6 @@ if grep -qE '[].^$()|+?{}\\[]' <<< "$BLACKLIST"; then
   exit 1
 fi
 export KOBVLC_BLACKLIST_GLOBS="$(tr '\n' ' ' <<< "$BLACKLIST")"
-
-CONTRIB_SHA="$(cd "$SRC" && extras/ci/get-contrib-sha.sh ios-arm64)"
 
 # The contribs' meson needs Python 3.10+ and runs the first python3 on a PATH cut down to VLC's
 # own tool directories and /usr/bin, where macOS keeps 3.9.
