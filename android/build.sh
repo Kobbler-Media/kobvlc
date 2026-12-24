@@ -49,6 +49,8 @@ done
 git -C "$VLC" cat-file -e "$VLC_COMMIT" 2>/dev/null || git -C "$VLC" fetch -q origin "$VLC_COMMIT"
 git -C "$VLC" am --abort 2>/dev/null || true
 git -C "$VLC" reset -q --hard "$VLC_COMMIT"
+# VideoLAN names its contribs after the last commit that touched them, so ahead of our patches.
+CONTRIB_SHA="$(cd "$VLC" && extras/ci/get-contrib-sha.sh android)"
 "${GIT_AS_BUILD[@]}" -C "$VLC" am -q --message-id "$JNI"/libvlc/patches/*.patch
 
 BUILD_IMAGE="$(sed -n 's/^ *image: *//p' "$JNI/buildsystem/gitlab/.gitlab-ci.yml" | head -n1)"
@@ -58,12 +60,11 @@ BLACKLIST_EXTRA="$(grep -vE '^\s*(#|$)' "$ROOT/modules-blacklist" | tr '\n' ' ')
 
 for abi in "${ABIS[@]}"; do
   triplet="${TRIPLETS[$abi]}"
-  sha="$(cd "$VLC" && extras/ci/get-contrib-sha.sh "android-$abi")"
   "$ROOT/bodyjar/build.sh" "${RUST_TARGETS[$abi]}" "$WORK/bluray/android-$abi"
   # make does not see that the static library changed.
   rm -f "$VLC/build-android-$triplet/modules/liblibbluray_plugin.la"
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
-    -e VLC_PREBUILT_CONTRIBS_URL="https://artifacts.videolan.org/vlc/android-$abi/vlc-contrib-$triplet-$sha.tar.zst" \
+    -e VLC_PREBUILT_CONTRIBS_URL="https://artifacts.videolan.org/vlc/android-$abi/vlc-contrib-$triplet-$CONTRIB_SHA.tar.zst" \
     -e VLC_MODULE_BLACKLIST_EXTRA="$BLACKLIST_EXTRA" \
     -e BLURAY_PREFIX=/bluray -v "$WORK/bluray/android-$abi:/bluray:ro" \
     -v "$JNI:/src" -w /src "$BUILD_IMAGE" \
