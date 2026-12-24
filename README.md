@@ -58,6 +58,7 @@ Everything VideoLAN publishes stays theirs. This repo only holds what differs.
 | mediacodec: stop the codec before letting go of its AImageReader | Stopping a video before its first picture could crash. Closing the decoder freed the video context while the codec's output thread was still running, and that thread went on to open a video output with it. The thread and the codec now end first. |
 | android: utils: keep the AImage and ASurfaceControl functions loaded | Stopping a video and starting another could crash the app. Android reports back on the last picture up to a second after the stop, and VLC then read the functions to call from the old window's freed memory. They are now loaded once for the whole process. |
 | subpictures: keep subtitles inside the display | With the picture larger than the display (cropped to fill, or its black bars trimmed), bitmap subtitles, which are placed on the picture, went off the edge with it. They now move back inside. |
+| contrib: bluray: take libbluray from a prefix | Puts bodyjar where the contribs keep libbluray. |
 
 `patches/libvlcjni/`:
 
@@ -68,10 +69,17 @@ Everything VideoLAN publishes stays theirs. This repo only holds what differs.
 | AWindow: keep the window size when a vout unregisters | The size belongs to the surface, which outlives the vout. Forgotten on unregister, a vout that registered next had nothing to replay and placed the picture at its source size from the top-left corner: a 640x360 episode after a 1080p one played as a small picture in the corner of a green screen. |
 | MediaPlayer: add resume() | `play()` only resumes a player that already reads as paused, so a pause still on its way (a preload held as it opened) landed after it and the title stayed paused. `resume()` queues behind the pause, as `libvlc_media_player_set_pause(mp, 0)`. |
 
+`bodyjar/build.sh` — Blu-ray discs are read by bodyjar, not libbluray, on every platform.
+It runs a disc's own menus, HDMV and BD-J, with no Java.
+
 `modules-blacklist` — encoders, stream output, discs, network shares, scripting and the
 like, left out of every build. See the file for the list and the reasoning.
 
 ## Building
+
+Every build needs Rust with the platform's targets, and a bodyjar checkout holding
+`BODYJAR_COMMIT` at `BODYJAR_DIR` (default `../../bodyjar`), or a source tree at
+`BODYJAR_SRC`. Android also needs cargo-ndk and `ANDROID_NDK_HOME`.
 
 Needs Docker (iOS: a Mac with Xcode instead, a Python 3.10+ for VLC's meson and a GNU make
 4.3+, as `KOBVLC_PYTHON` and `KOBVLC_MAKE` when the first `python3` and `make` on the

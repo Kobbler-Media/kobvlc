@@ -22,6 +22,10 @@ declare -A TRIPLETS=(
   [arm64]=aarch64-linux-android [arm]=arm-linux-androideabi
   [x86]=i686-linux-android [x86_64]=x86_64-linux-android
 )
+declare -A RUST_TARGETS=(
+  [arm64]=aarch64-linux-android [arm]=armv7-linux-androideabi
+  [x86]=i686-linux-android [x86_64]=x86_64-linux-android
+)
 
 mkdir -p "$WORK"
 
@@ -55,9 +59,13 @@ BLACKLIST_EXTRA="$(grep -vE '^\s*(#|$)' "$ROOT/modules-blacklist" | tr '\n' ' ')
 for abi in "${ABIS[@]}"; do
   triplet="${TRIPLETS[$abi]}"
   sha="$(cd "$VLC" && extras/ci/get-contrib-sha.sh "android-$abi")"
+  "$ROOT/bodyjar/build.sh" "${RUST_TARGETS[$abi]}" "$WORK/bluray/android-$abi"
+  # make does not see that the static library changed.
+  rm -f "$VLC/build-android-$triplet/modules/liblibbluray_plugin.la"
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
     -e VLC_PREBUILT_CONTRIBS_URL="https://artifacts.videolan.org/vlc/android-$abi/vlc-contrib-$triplet-$sha.tar.zst" \
     -e VLC_MODULE_BLACKLIST_EXTRA="$BLACKLIST_EXTRA" \
+    -e BLURAY_PREFIX=/bluray -v "$WORK/bluray/android-$abi:/bluray:ro" \
     -v "$JNI:/src" -w /src "$BUILD_IMAGE" \
     ./buildsystem/compile-libvlc.sh -a "$abi" --release --with-prebuilt-contribs
 done

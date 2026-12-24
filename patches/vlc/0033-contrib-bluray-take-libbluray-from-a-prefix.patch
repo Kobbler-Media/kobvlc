@@ -1,0 +1,53 @@
+From 03977bfdaf0ead210ff027981c46a850532d65cd Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Fri, 25 Dec 2026 08:24:39 +1100
+Subject: [PATCH] contrib: bluray: take libbluray from a prefix
+
+BLURAY_PREFIX names an installed libbluray, or a library with its API, to use in place of
+the one the contribs build or a prebuilt archive holds.
+---
+ contrib/src/bluray/rules.mak | 9 +++++++++
+ contrib/src/main.mak         | 3 +++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/contrib/src/bluray/rules.mak b/contrib/src/bluray/rules.mak
+index 443296a1a7..a43276f36f 100644
+--- a/contrib/src/bluray/rules.mak
++++ b/contrib/src/bluray/rules.mak
+@@ -12,6 +12,14 @@ ifeq ($(call need_pkg,"libbluray >= 1.1.0"),)
+ PKGS_FOUND += bluray
+ endif
+ 
++ifdef BLURAY_PREFIX
++.sum-bluray:
++	touch $@
++
++.bluray:
++	cp -R "$(BLURAY_PREFIX)"/. $(PREFIX)/
++	touch $@
++else
+ DEPS_bluray = libxml2 $(DEPS_libxml2) freetype2 $(DEPS_freetype2)
+ 
+ BLURAY_CONF = -Dfreetype=enabled -Dlibxml2=enabled
+@@ -42,3 +50,4 @@ bluray: libbluray-$(BLURAY_VERSION).tar.xz .sum-bluray
+ 	$(MESON) $(BLURAY_CONF)
+ 	+$(MESONBUILD)
+ 	touch $@
++endif
+diff --git a/contrib/src/main.mak b/contrib/src/main.mak
+index d1a4d0d512..e69a2131e1 100644
+--- a/contrib/src/main.mak
++++ b/contrib/src/main.mak
+@@ -771,6 +771,9 @@ prebuilt: vlc-contrib-$(HOST)-latest.tar.zst
+ 	$(UNPACK)
+ 	mv $(HOST) $(PREFIX)
+ 	cd $(PREFIX) && $(abspath $(SRC))/change_prefix.sh
++ifdef BLURAY_PREFIX
++	cp -R "$(BLURAY_PREFIX)"/. $(PREFIX)/
++endif
+ 	# Regenerate the machine file with local tool paths, without rebuilding dependencies.
+ 	install -d "$(PREFIX)/share/meson/$(CROSS_OR_NATIVE)"
+ 	PREFIX="$(PREFIX)" \
+-- 
+2.56.1
+

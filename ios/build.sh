@@ -67,9 +67,10 @@ autolink() {
 
 # macOS's own bash is 3.2, which VLC's script is written for: no associative arrays here.
 build() {
-  local sdk="$1" target="$2" prebuilt="${3:-}" dir="$OUT/$1"
+  local sdk="$1" target="$2" rust="$3" prebuilt="${4:-}" dir="$OUT/$1"
   mkdir -p "$dir"
-  (cd "$dir" && VLC_PREBUILT_CONTRIBS_URL="$prebuilt" "$SRC/extras/package/apple/build.sh" \
+  "$ROOT/bodyjar/build.sh" "$rust" "$WORK/bluray/$sdk"
+  (cd "$dir" && BLURAY_PREFIX="$WORK/bluray/$sdk" VLC_PREBUILT_CONTRIBS_URL="$prebuilt" "$SRC/extras/package/apple/build.sh" \
     --sdk="$sdk" --arch=arm64 --disable-debug --config="$ROOT/ios/build.conf" \
     ${prebuilt:+--with-prebuilt-contribs}) > "$dir/build.log" 2>&1 \
     || { tail -n 40 "$dir/build.log" >&2; echo "$sdk build failed, see $dir/build.log" >&2; exit 1; }
@@ -85,9 +86,9 @@ build() {
   cp -R "$dir/vlc-$sdk-arm64/include/vlc" "$dir/pkg/include/"
 }
 
-build iphoneos "arm64-apple-ios$MIN_IOS" \
+build iphoneos "arm64-apple-ios$MIN_IOS" aarch64-apple-ios \
   "https://artifacts.videolan.org/vlc/ios-arm64/vlc-contrib-arm64-apple-iphoneos-$CONTRIB_SHA.tar.zst"
-build iphonesimulator "arm64-apple-ios$MIN_IOS-simulator"
+build iphonesimulator "arm64-apple-ios$MIN_IOS-simulator" aarch64-apple-ios-sim
 
 rm -rf "$OUT/libvlc.xcframework"
 xcodebuild -create-xcframework -output "$OUT/libvlc.xcframework" \
