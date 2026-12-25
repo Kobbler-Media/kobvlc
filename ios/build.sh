@@ -70,12 +70,17 @@ build() {
   local sdk="$1" target="$2" rust="$3" prebuilt="${4:-}" dir="$OUT/$1"
   mkdir -p "$dir"
   "$ROOT/bodyjar/build.sh" "$rust" "$WORK/bluray/$sdk"
+  # Contribs that were built before are not built again, and would keep the bodyjar of that time.
+  local contrib="$SRC/contrib/arm64-$sdk"
+  if [ -d "$contrib/lib" ]; then cp -R "$WORK/bluray/$sdk/." "$contrib/"; fi
   (cd "$dir" && BLURAY_PREFIX="$WORK/bluray/$sdk" VLC_PREBUILT_CONTRIBS_URL="$prebuilt" "$SRC/extras/package/apple/build.sh" \
     --sdk="$sdk" --arch=arm64 --disable-debug --config="$ROOT/ios/build.conf" \
     ${prebuilt:+--with-prebuilt-contribs}) > "$dir/build.log" 2>&1 \
     || { tail -n 40 "$dir/build.log" >&2; echo "$sdk build failed, see $dir/build.log" >&2; exit 1; }
 
   local lib="$dir/static-lib"
+  cmp -s "$WORK/bluray/$sdk/lib/libbluray.a" "$contrib/lib/libbluray.a" ||
+    { echo "$sdk was built with another bodyjar" >&2; exit 1; }
   grep -q bluray "$lib/static-module-list.c" || { echo "$sdk was built without its Blu-ray plugin" >&2; exit 1; }
   { cat "$lib/static-module-list.c"; echo; autolink; } > "$lib/kobvlc-module-list.c"
   xcrun --sdk "$sdk" clang -target "$target" -I"$SRC/include" -I"$dir/build" \
