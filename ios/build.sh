@@ -76,6 +76,7 @@ build() {
     || { tail -n 40 "$dir/build.log" >&2; echo "$sdk build failed, see $dir/build.log" >&2; exit 1; }
 
   local lib="$dir/static-lib"
+  grep -q bluray "$lib/static-module-list.c" || { echo "$sdk was built without its Blu-ray plugin" >&2; exit 1; }
   { cat "$lib/static-module-list.c"; echo; autolink; } > "$lib/kobvlc-module-list.c"
   xcrun --sdk "$sdk" clang -target "$target" -I"$SRC/include" -I"$dir/build" \
     -c "$lib/kobvlc-module-list.c" -o "$lib/kobvlc-module-list.o"
