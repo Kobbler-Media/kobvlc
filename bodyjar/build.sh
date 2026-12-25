@@ -32,12 +32,12 @@ case "$TARGET" in
   *-linux-gnu) LIBS="-lgcc_s -lpthread -ldl -lm" ;;
 esac
 TARGET_DIR="$WORK/bodyjar-target"
-(cd "$BODYJAR_SRC" && cargo rustc --release --locked -p bodyjar-bluray --lib --crate-type staticlib \
+(cd "$BODYJAR_SRC" && cargo rustc --profile ship --locked -p bodyjar-bluray --lib --crate-type staticlib \
   --target "$TARGET" --target-dir "$TARGET_DIR")
 
 mkdir -p "$PREFIX/include" "$PREFIX/lib/pkgconfig"
 cp -R "$BODYJAR_SRC/crates/bodyjar-bluray/include/." "$PREFIX/include/"
-cp "$TARGET_DIR/$TARGET/release/libbluray.a" "$PREFIX/lib/"
+cp "$TARGET_DIR/$TARGET/ship/libbluray.a" "$PREFIX/lib/"
 version="$(sed -n 's/.*BLURAY_VERSION_STRING *"\(.*\)"/\1/p' "$PREFIX/include/libbluray/bluray-version.h")"
 cat > "$PREFIX/lib/pkgconfig/libbluray.pc" <<PC
 prefix=\${pcfiledir}/../..
