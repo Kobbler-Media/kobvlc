@@ -32,6 +32,8 @@ case "$TARGET" in
   *-linux-gnu) LIBS="-lgcc_s -lpthread -ldl -lm" ;;
 esac
 TARGET_DIR="$WORK/bodyjar-target"
+# Panic messages name source files; keep the builder's home out of the library.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$BODYJAR_SRC=bodyjar --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$HOME=home"
 (cd "$BODYJAR_SRC" && cargo rustc --profile ship --locked -p bodyjar-bluray --lib --crate-type staticlib \
   --target "$TARGET" --target-dir "$TARGET_DIR")
 
