@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Fri, 25 Dec 2026 12:46:05 +1100
+Subject: [PATCH] es_out: take an overlay off the vout once its decoder is gone
+
+An input that ends deletes its decoders before it closes its demux, and the
+vout of the video decoder is kept for the next input. The overlays a demux
+removes as it closes were then not removed: a Blu-ray left with a menu on
+screen showed that menu over whatever was played next.
+
+Remove the overlay from the kept vout.
+---
+ src/input/es_out.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/input/es_out.c b/src/input/es_out.c
+index f3f61cbf45..e28722ede1 100644
+--- a/src/input/es_out.c
++++ b/src/input/es_out.c
+@@ -4046,9 +4046,20 @@ static int EsOutVaControlLocked(es_out_sys_t *p_sys, input_source_t *source,
+     {
+         es_out_id_t *p_es = va_arg( args, es_out_id_t * );
+         size_t channel = va_arg( args, size_t );
+-        if( p_es && p_es->fmt.i_cat == VIDEO_ES && p_es->p_dec )
++        if( !p_es || p_es->fmt.i_cat != VIDEO_ES )
++            return VLC_EGENERIC;
++        if( p_es->p_dec )
+             return vlc_input_decoder_DelVoutOverlay( p_es->p_dec, channel );
+-        return VLC_EGENERIC;
++
++        /* The decoders are gone before the demux closes, but the vout they
++         * left is kept for the next input, with the overlays put on it. */
++        vout_thread_t *vout =
++            input_resource_HoldVout( input_priv(p_sys->p_input)->p_resource );
++        if( vout == NULL )
++            return VLC_EGENERIC;
++        vout_UnregisterSubpictureChannel( vout, channel );
++        vout_Release( vout );
++        return VLC_SUCCESS;
+     }
+     case ES_OUT_SPU_SET_HIGHLIGHT:
+     {

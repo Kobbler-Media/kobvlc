@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Fri, 25 Dec 2026 12:52:12 +1100
+Subject: [PATCH] mediacodec: flush a drained codec before it decodes again
+
+A codec that was sent an EOS takes no more input until it is flushed, but
+decoding went on without a flush after a drain. The blocks that followed
+filled the input buffers of a codec that had stopped, and the decoder then
+waited for a free one for ever, along with whoever deleted it: a Blu-ray
+menu shown over a still never went on to what was chosen in it.
+
+Flush at the next block, and not once drained, to let the vout show the last
+pictures.
+---
+ modules/codec/omxil/mediacodec.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/modules/codec/omxil/mediacodec.c b/modules/codec/omxil/mediacodec.c
+index a4963513e6..7c7674b473 100644
+--- a/modules/codec/omxil/mediacodec.c
++++ b/modules/codec/omxil/mediacodec.c
+@@ -116,6 +116,8 @@ typedef struct decoder_sys_t
+     bool            b_input_dequeued;
+     bool            b_aborted;
+     bool            b_drained;
++    /* The codec got an EOS: it takes no more input until it is flushed */
++    bool            b_ended;
+     bool            b_adaptive;
+ 
+     /* If true, the decoder_t object has been closed and decoder_* functions
+@@ -1931,6 +1933,7 @@ static void DecodeFlushLocked(decoder_sys_t *p_sys)
+     p_sys->b_flush_out = true;
+     p_sys->i_preroll_end = 0;
+     p_sys->b_output_ready = false;
++    p_sys->b_ended = false;
+     /* Resend CODEC_CONFIG buffer after a flush */
+     p_sys->i_csd_send = 0;
+ 
+@@ -2163,6 +2166,7 @@ static int QueueBlockLocked(decoder_t *p_dec, block_t *p_in_block,
+             AbortDecoderLocked(p_sys);
+         }
+         p_sys->b_drained = false;
++        p_sys->b_ended = true;
+     }
+ 
+     return VLC_SUCCESS;
+@@ -2214,6 +2218,15 @@ static int DecodeBlock(decoder_t *p_dec, block_t *p_in_block)
+         goto end;
+     }
+ 
++    /* Not as soon as it is drained: a flush can take back the pictures that
++     * the vout has yet to show. */
++    if (p_sys->b_ended)
++    {
++        DecodeFlushLocked(p_sys);
++        if (p_sys->b_aborted)
++            goto end;
++    }
++
+     if (p_in_block->i_flags & (BLOCK_FLAG_DISCONTINUITY|BLOCK_FLAG_CORRUPTED))
+     {
+         if (p_sys->b_output_ready)

@@ -63,6 +63,8 @@ Everything VideoLAN publishes stays theirs. This repo only holds what differs.
 | bluray: read less at a time while menus run | Menus and their events are only noticed between reads, and a big read of a menu's quiet background took seconds to play out. |
 | nvdec: keep the decoder's data while the decoder uses it | Going from a disc's menu to its film crashed: the new video format released the old picture pool, and the decoder's own data with it. The decoder and each pool now hold a reference. |
 | android: display: draw a subpicture again when its pictures change | Disc menus froze on their first drawing: Android's display redrew the overlay only when its order or place changed, so a moved highlight never showed and an old page stayed over the next one. It now compares the pictures too. |
+| es_out: take an overlay off the vout once its decoder is gone | Leaving a disc with its menu open and starting something else showed the old menu on top: the decoders go before the disc closes, so its overlay was never removed from the video output kept for the next item. |
+| mediacodec: flush a drained codec before it decodes again | A disc page left on screen for about 20 s hung Android's player at the next choice: the still had ended the hardware decoder's stream, and it was then fed without a flush. |
 
 `patches/libvlcjni/`:
 
