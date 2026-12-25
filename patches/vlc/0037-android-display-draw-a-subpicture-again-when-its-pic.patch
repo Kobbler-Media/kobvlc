@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Fri, 25 Dec 2026 12:35:21 +1100
+Subject: [PATCH] android: display: draw a subpicture again when its pictures
+ change
+
+The subpicture surface is drawn only when the subpicture's order or the
+places of its regions differ from the last ones drawn. An updater changes
+neither when it swaps the pictures of a subpicture on screen, which is how
+the bluray access moves the highlight of a menu, or takes the menu away: the
+surface kept the first drawing, over whatever the disc went on to play.
+
+Compare the pixels and the alpha of the regions too, and hold the pictures
+drawn last so that their memory cannot come back as newer ones.
+
+Also remember that there is something to clear when the first drawing is due
+to a change of place.
+---
+ modules/video_output/android/display.c | 46 ++++++++++++++++++++++----
+ 1 file changed, 39 insertions(+), 7 deletions(-)
+
+diff --git a/modules/video_output/android/display.c b/modules/video_output/android/display.c
+index 58f0ae26e1..25046ba8df 100644
+--- a/modules/video_output/android/display.c
++++ b/modules/video_output/android/display.c
+@@ -105,6 +105,13 @@ static int32_t video_format_to_adataspace(const video_format_t *fmt)
+     return standard | transfer | range;
+ }
+ 
++struct drawn_region
++{
++    vout_display_place_t place;
++    int alpha;
++    picture_t *picture;
++};
++
+ struct subpicture
+ {
+     vlc_window_t *window;
+@@ -117,7 +124,7 @@ struct subpicture
+     bool clear;
+ 
+     int64_t last_order;
+-    struct VLC_VECTOR(vout_display_place_t) regions;
++    struct VLC_VECTOR(struct drawn_region) regions;
+ 
+     struct {
+         PFNGLFLUSHPROC Flush;
+@@ -171,6 +178,26 @@ static int subpicture_Control(vout_display_t *vd, int query)
+     return VLC_EGENERIC;
+ }
+ 
++static void subpicture_ForgetRegions(struct subpicture *sub)
++{
++    struct drawn_region drawn;
++    vlc_vector_foreach(drawn, &sub->regions)
++        picture_Release(drawn.picture);
++    sub->regions.size = 0;
++}
++
++/* An updater replaces the pictures of a subpicture that keeps its order and
++ * its place, as a disc menu does to move its highlight. The core clones the
++ * region pictures at each rendering, so their pixels tell them apart: the
++ * ones drawn last are held, and cannot be reused by newer ones. */
++static bool subpicture_IsDrawn(const struct drawn_region *drawn,
++                               const struct subpicture_region_rendered *r)
++{
++    return vout_display_PlaceEquals(&drawn->place, &r->place)
++        && drawn->alpha == r->i_alpha
++        && drawn->picture->p[0].p_pixels == r->p_picture->p[0].p_pixels;
++}
++
+ static bool subpicture_NeedDraw(vout_display_t *vd,
+                                 const vlc_render_subpicture *subpicture)
+ {
+@@ -186,12 +213,12 @@ static bool subpicture_NeedDraw(vout_display_t *vd,
+         return true;
+     }
+ 
++    sub->clear = true;
++
+     /* If the window/surface size changed, we MUST redraw */
+     if (sub->place_changed)
+         return true;
+ 
+-    sub->clear = true;
+-
+     size_t count = subpicture->regions.size;
+     const struct subpicture_region_rendered *r;
+ 
+@@ -209,8 +236,7 @@ static bool subpicture_NeedDraw(vout_display_t *vd,
+         size_t i = 0;
+         vlc_vector_foreach(r, &subpicture->regions)
+         {
+-            vout_display_place_t *cmp = &sub->regions.data[i++];
+-            if (!vout_display_PlaceEquals(cmp, &r->place))
++            if (!subpicture_IsDrawn(&sub->regions.data[i++], r))
+             {
+                 /* Subpicture regions are different */
+                 draw = true;
+@@ -233,11 +259,16 @@ end:
+     if (!vlc_vector_reserve(&sub->regions, count))
+         return false;
+ 
+-    sub->regions.size = 0;
++    subpicture_ForgetRegions(sub);
+ 
+     vlc_vector_foreach(r, &subpicture->regions)
+     {
+-        bool res = vlc_vector_push(&sub->regions, r->place);
++        struct drawn_region drawn = {
++            .place = r->place,
++            .alpha = r->i_alpha,
++            .picture = picture_Hold(r->p_picture),
++        };
++        bool res = vlc_vector_push(&sub->regions, drawn);
+         /* Already checked with vlc_vector_reserve */
+         assert(res); (void) res;
+     }
+@@ -318,6 +349,7 @@ static void subpicture_CloseDisplay(vout_display_t *vd)
+     vlc_window_Disable(sub->window);
+     vlc_window_Delete(sub->window);
+ 
++    subpicture_ForgetRegions(sub);
+     vlc_vector_destroy(&sub->regions);
+ }
+ 
