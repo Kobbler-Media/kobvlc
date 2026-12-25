@@ -65,6 +65,7 @@ Everything VideoLAN publishes stays theirs. This repo only holds what differs.
 | android: display: draw a subpicture again when its pictures change | Disc menus froze on their first drawing: Android's display redrew the overlay only when its order or place changed, so a moved highlight never showed and an old page stayed over the next one. It now compares the pictures too. |
 | es_out: take an overlay off the vout once its decoder is gone | Leaving a disc with its menu open and starting something else showed the old menu on top: the decoders go before the disc closes, so its overlay was never removed from the video output kept for the next item. |
 | mediacodec: flush a drained codec before it decodes again | A disc page left on screen for about 20 s hung Android's player at the next choice: the still had ended the hardware decoder's stream, and it was then fed without a flush. |
+| apple: samplebufferdisplay: draw a subpicture again when its pictures change | The same fault as Android's display, on iOS: a disc's menu stayed at its first drawing, which for a Java menu is an empty one. |
 
 `patches/libvlcjni/`:
 

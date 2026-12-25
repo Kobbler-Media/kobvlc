@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Fri, 25 Dec 2026 14:05:15 +1100
+Subject: [PATCH] apple: samplebufferdisplay: draw a subpicture again when its
+ pictures change
+
+The subpicture view is drawn only when the subpicture's order or the places
+of its regions differ from the last ones drawn. An updater changes neither
+when it swaps the pictures of a subpicture on screen, which is how the
+bluray access draws a menu and moves its highlight: the view kept the first
+drawing, which for a BD-J disc is an empty one.
+
+Compare the pixels and the alpha of the regions too, and hold the pictures
+drawn last so that their memory cannot come back as newer ones. Replace the
+subpicture rather than its regions, which the main thread may be drawing.
+---
+ .../apple/VLCSampleBufferDisplay.m            | 50 ++++++++++++++-----
+ 1 file changed, 38 insertions(+), 12 deletions(-)
+
+diff --git a/modules/video_output/apple/VLCSampleBufferDisplay.m b/modules/video_output/apple/VLCSampleBufferDisplay.m
+index 0aca8c5ee6..5e61358171 100644
+--- a/modules/video_output/apple/VLCSampleBufferDisplay.m
++++ b/modules/video_output/apple/VLCSampleBufferDisplay.m
+@@ -491,11 +491,15 @@ static void DeletePipController( pip_controller_t * pipcontroller );
+ @property (nonatomic) CGRect backingFrame;
+ @property (nonatomic) CGImageRef image;
+ @property (nonatomic) CGFloat    alpha;
++/* The picture the image was made from, held for the region's lifetime. */
++@property (nonatomic) picture_t *picture;
+ @end
+ 
+ @implementation VLCSampleBufferSubpictureRegion
+ - (void)dealloc {
+     CGImageRelease(_image);
++    if (_picture)
++        picture_Release(_picture);
+ }
+ @end
+ 
+@@ -1623,6 +1627,7 @@ static void UpdateSubpictureRegions(vout_display_t *vd,
+         region.subpicture = sys.subpicture;
+         region.image = image;
+         region.alpha = r->i_alpha / 255.f;
++        region.picture = picture_Hold(r->p_picture);
+ 
+         region.backingFrame = RegionBackingFrame(vd->cfg->display.height, r);
+         [regions addObject:region];
+@@ -1634,6 +1639,34 @@ static void UpdateSubpictureRegions(vout_display_t *vd,
+     sys.subpicture.regions = regions;
+ }
+ 
++/* An updater replaces the pictures of a subpicture that keeps its order and
++ * its place, as a disc menu does to move its highlight. The core clones the
++ * region pictures at each rendering, so their pixels tell them apart: the
++ * ones drawn last are held, and cannot be reused by newer ones. */
++static bool IsRegionDrawn(vout_display_t *vd,
++                          VLCSampleBufferSubpictureRegion *region,
++                          const struct subpicture_region_rendered *r)
++{
++    return CGRectEqualToRect(region.backingFrame,
++                             RegionBackingFrame(vd->cfg->display.height, r))
++        && region.alpha == (CGFloat)(r->i_alpha / 255.f)
++        && region.picture->p[0].p_pixels == r->p_picture->p[0].p_pixels;
++}
++
++/* A drawing still queued for the main thread keeps the subpicture it was
++ * queued with, so a new one replaces it rather than changing under it. */
++static void ReplaceSubpicture(vout_display_t *vd,
++                              const vlc_render_subpicture *subpicture)
++{
++    VLCSampleBufferDisplay *sys;
++    sys = (__bridge VLCSampleBufferDisplay*)vd->sys;
++
++    sys.subpicture = [VLCSampleBufferSubpicture new];
++    sys.subpicture.sys = sys;
++    sys.subpicture.order = subpicture->i_order;
++    UpdateSubpictureRegions(vd, subpicture);
++}
++
+ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpicture *subpicture)
+ {
+     VLCSampleBufferDisplay *sys;
+@@ -1654,10 +1687,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
+     if (!sys.subpicture || subpicture->i_order != sys.subpicture.order)
+     {
+         /* Subpicture content is different */
+-        sys.subpicture = [VLCSampleBufferSubpicture new];
+-        sys.subpicture.sys = sys;
+-        sys.subpicture.order = subpicture->i_order;
+-        UpdateSubpictureRegions(vd, subpicture);
++        ReplaceSubpicture(vd, subpicture);
+         return true;
+     }
+ 
+@@ -1668,12 +1698,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
+         size_t i = 0;
+         vlc_vector_foreach(r, &subpicture->regions)
+         {
+-            VLCSampleBufferSubpictureRegion *region =
+-                sys.subpicture.regions[i++];
+-
+-            CGRect newRegion = RegionBackingFrame(vd->cfg->display.height, r);
+-
+-            if ( !CGRectEqualToRect(region.backingFrame, newRegion) )
++            if (!IsRegionDrawn(vd, sys.subpicture.regions[i++], r))
+             {
+                 /* Subpicture regions are different */
+                 draw = true;
+@@ -1693,7 +1718,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
+     /* Store the current subpicture regions in order to compare then later.
+      */
+ 
+-    UpdateSubpictureRegions(vd, subpicture);
++    ReplaceSubpicture(vd, subpicture);
+     return true;
+ }
+ 
+@@ -1705,8 +1730,9 @@ static void RenderSubpicture(vout_display_t *vd, const vlc_render_subpicture *sp
+     VLCSampleBufferDisplay *sys;
+     sys = (__bridge VLCSampleBufferDisplay*)vd->sys;
+ 
++    VLCSampleBufferSubpicture *drawn = sys.subpicture;
+     dispatch_async(dispatch_get_main_queue(), ^{
+-        [sys.spuView drawSubpicture:sys.subpicture];
++        [sys.spuView drawSubpicture:drawn];
+     });
+ }
+ 
+-- 
+2.56.1
+
