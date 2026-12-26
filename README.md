@@ -84,9 +84,9 @@ like, left out of every build. See the file for the list and the reasoning.
 
 ## Building
 
-Every build needs Rust with the platform's targets, and a bodyjar checkout holding
-`BODYJAR_COMMIT` at `BODYJAR_DIR` (default `../../bodyjar`), or a source tree at
-`BODYJAR_SRC`.
+Every build needs Rust with the platform's targets. It fetches
+[bodyjar](https://github.com/Kobbler-Media/bodyjar) at `BODYJAR_COMMIT`; `BODYJAR_SRC` builds a
+local tree of it instead.
 
 Needs Docker (iOS: a Mac with Xcode instead, a Python 3.10+ for VLC's meson and a GNU make
 4.3+, as `KOBVLC_PYTHON` and `KOBVLC_MAKE` when the first `python3` and `make` on the

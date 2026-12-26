@@ -5,7 +5,7 @@ name: ios
 on:
   push:
     branches: [main]
-    paths: [versions.env, patches/vlc/**, ios/**, modules-blacklist, .github/workflows/ios.yml]
+    paths: [versions.env, patches/vlc/**, ios/**, bodyjar/**, modules-blacklist, .github/workflows/ios.yml]
   workflow_dispatch:
 
 concurrency:
@@ -27,6 +27,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+
+      - name: Rust targets
+        run: rustup update stable && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
       # VLC builds its own autotools here (the image has none), and their aclocal only looks in
       # VLC's tool prefix: Homebrew's has pkg-config's pkg.m4, which VLC's configure.ac needs.

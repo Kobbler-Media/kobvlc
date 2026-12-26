@@ -4,8 +4,7 @@
 #
 #   bodyjar/build.sh <rust target> <prefix>
 #
-# Builds BODYJAR_COMMIT out of the checkout at BODYJAR_DIR, or the tree at BODYJAR_SRC as it
-# stands. A static library needs no linker, so neither do the targets need their SDK.
+# Builds BODYJAR_COMMIT from BODYJAR_URL, or the tree at BODYJAR_SRC as it stands. A static library needs no linker, so neither do the targets need their SDK.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,12 +15,13 @@ TARGET="$1"
 PREFIX="$2"
 
 if [ -z "${BODYJAR_SRC:-}" ]; then
-  DIR="${BODYJAR_DIR:-$ROOT/../../bodyjar}"
   BODYJAR_SRC="$WORK/bodyjar-src"
   if [ "$(cat "$BODYJAR_SRC/.commit" 2>/dev/null)" != "$BODYJAR_COMMIT" ]; then
     rm -rf "$BODYJAR_SRC"
     mkdir -p "$BODYJAR_SRC"
-    git -C "$DIR" archive "$BODYJAR_COMMIT" Cargo.toml Cargo.lock crates | tar -x -C "$BODYJAR_SRC"
+    git -C "$BODYJAR_SRC" init -q
+    git -C "$BODYJAR_SRC" fetch -q --depth 1 "$BODYJAR_URL" "$BODYJAR_COMMIT"
+    git -C "$BODYJAR_SRC" checkout -q FETCH_HEAD
     echo "$BODYJAR_COMMIT" > "$BODYJAR_SRC/.commit"
   fi
 fi
