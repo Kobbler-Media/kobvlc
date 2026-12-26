@@ -19,6 +19,10 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$ROOT/android/test-include" -I"$VLC/c
   "$ROOT/android/aimage-reader-usage-test.c" -o "$OUT/aimage-reader-usage-test"
 "$OUT/aimage-reader-usage-test"
 
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$SRC" \
+  "$ROOT/android/asc-layer-test.c" -o "$OUT/asc-layer-test"
+"$OUT/asc-layer-test"
+
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$AOUT" \
   "$ROOT/android/fade-test.c" "$AOUT/fade.c" -lm -o "$OUT/fade-test"
 "$OUT/fade-test"

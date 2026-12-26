@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sat, 26 Dec 2026 15:42:17 +1100
+Subject: [PATCH] android: display: take the video layer off the screen on
+ close
+
+A released ASurfaceControl stays on screen for as long as the SurfaceView
+does. The compositor then keeps the buffers it was given, a whole decoder's
+worth, although the decoder and its AImageReader are gone. A Chromecast HD
+was left without the memory for the next decoder: MediaCodec waited 20 s for
+it at each new playlist of a disc and failed, and the software decoder that
+took over drew underneath the layer left behind.
+
+Hide the layer and take it from its parent before releasing it.
+---
+ modules/video_output/Makefile.am         |  1 +
+ modules/video_output/android/asc_layer.h | 45 ++++++++++++++++++++++++
+ modules/video_output/android/display.c   |  3 +-
+ modules/video_output/android/utils.c     |  1 +
+ modules/video_output/android/utils.h     |  4 +++
+ 5 files changed, 53 insertions(+), 1 deletion(-)
+ create mode 100644 modules/video_output/android/asc_layer.h
+
+diff --git a/modules/video_output/Makefile.am b/modules/video_output/Makefile.am
+index 6610c88238..758324f568 100644
+--- a/modules/video_output/Makefile.am
++++ b/modules/video_output/Makefile.am
+@@ -359,6 +359,7 @@ libandroid_window_plugin_la_LIBADD = \
+ 	libandroid_utils.la $(LIBDL) $(EGL_LIBS) $(GLES2_LIBS)
+ 
+ libandroid_display_plugin_la_SOURCES = video_output/android/display.c \
++	video_output/android/asc_layer.h \
+ 	video_output/android/pacing.c video_output/android/pacing.h \
+ 	video_output/android/vsync.c video_output/android/vsync.h \
+ 	video_output/android/vsync_fit.c video_output/android/vsync_fit.h \
+diff --git a/modules/video_output/android/asc_layer.h b/modules/video_output/android/asc_layer.h
+new file mode 100644
+index 0000000000..b60eb5e430
+--- /dev/null
++++ b/modules/video_output/android/asc_layer.h
+@@ -0,0 +1,45 @@
++/*****************************************************************************
++ * asc_layer.h: ASurfaceControl removal
++ *****************************************************************************
++ * Copyright (C) 2026 VLC authors and VideoLAN
++ *
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU Lesser General Public License as published by
++ * the Free Software Foundation; either version 2.1 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public License
++ * along with this program; if not, write to the Free Software Foundation,
++ * Inc., 51 Franklin Street, Fifth Floor, Boston MA 02110-1301, USA.
++ *****************************************************************************/
++
++#ifndef VLC_ANDROID_ASC_LAYER_H
++#define VLC_ANDROID_ASC_LAYER_H
++
++/* A released ASurfaceControl stays on screen for as long as its parent does.
++ * It then covers what another display draws on the same surface, and the
++ * compositor holds on to all the buffers the layer was ever given: a device
++ * short of decoder memory cannot start the next decoder.
++ *
++ * Needs struct asurface_control_api, from utils.h. */
++static inline void
++asc_layer_Remove(const struct asurface_control_api *api, ASurfaceControl *sc)
++{
++    ASurfaceTransaction *txn = api->ASurfaceTransaction.create();
++    if (txn != NULL)
++    {
++        api->ASurfaceTransaction.setVisibility(txn, sc,
++                                    ASURFACE_TRANSACTION_VISIBILITY_HIDE);
++        api->ASurfaceTransaction.reparent(txn, sc, NULL);
++        api->ASurfaceTransaction.apply(txn);
++        api->ASurfaceTransaction.delete(txn);
++    }
++    api->ASurfaceControl.release(sc);
++}
++
++#endif
+diff --git a/modules/video_output/android/display.c b/modules/video_output/android/display.c
+index 25046ba8df..b30c68e21b 100644
+--- a/modules/video_output/android/display.c
++++ b/modules/video_output/android/display.c
+@@ -39,6 +39,7 @@
+ #include <vlc_vector.h>
+ #include <vlc_opengl.h>
+ #include "utils.h"
++#include "asc_layer.h"
+ #include "pacing.h"
+ #include "vsync.h"
+ #include "../opengl/gl_api.h"
+@@ -688,7 +689,7 @@ static void Close(vout_display_t *vd)
+ 
+         if (sys->asc.previous_picture != NULL)
+             picture_Release(sys->asc.previous_picture);
+-        asc_api->ASurfaceControl.release(sys->asc.sc);
++        asc_layer_Remove(asc_api, sys->asc.sc);
+         AWindowHandler_releaseANativeWindow(sys->awh, AWindow_Video);
+     }
+ 
+diff --git a/modules/video_output/android/utils.c b/modules/video_output/android/utils.c
+index 0e334e652e..b13ccc6a68 100644
+--- a/modules/video_output/android/utils.c
++++ b/modules/video_output/android/utils.c
+@@ -463,6 +463,7 @@ LoadASurfaceControlAPI(void *p_library)
+     LOAD(ASurfaceTransaction, create);
+     LOAD(ASurfaceTransaction, delete);
+     LOAD(ASurfaceTransaction, apply);
++    LOAD(ASurfaceTransaction, reparent);
+     LOAD(ASurfaceTransaction, setBuffer);
+     LOAD(ASurfaceTransaction, setVisibility);
+     LOAD(ASurfaceTransaction, setBufferTransparency);
+diff --git a/modules/video_output/android/utils.h b/modules/video_output/android/utils.h
+index 877e935628..6e849260e2 100644
+--- a/modules/video_output/android/utils.h
++++ b/modules/video_output/android/utils.h
+@@ -84,6 +84,9 @@ typedef ASurfaceControl* (*pfn_ASurfaceControl_createFromWindow)(
+     ANativeWindow *parent, const char *debug_name);
+ typedef void (*pfn_ASurfaceControl_release)(ASurfaceControl *surface_control);
+ typedef ASurfaceTransaction* (*pfn_ASurfaceTransaction_create)(void);
++typedef void (*pfn_ASurfaceTransaction_reparent)(
++    ASurfaceTransaction *transaction, ASurfaceControl *surface_control,
++    ASurfaceControl *new_parent);
+ typedef void (*pfn_ASurfaceTransaction_delete)(ASurfaceTransaction *transaction);
+ typedef void (*pfn_ASurfaceTransaction_apply)(ASurfaceTransaction *transaction);
+ typedef void (*pfn_ASurfaceTransaction_setBuffer)(
+@@ -160,6 +163,7 @@ struct asurface_control_api
+         pfn_ASurfaceTransaction_create create;
+         pfn_ASurfaceTransaction_delete delete;
+         pfn_ASurfaceTransaction_apply apply;
++        pfn_ASurfaceTransaction_reparent reparent;
+         pfn_ASurfaceTransaction_setBuffer setBuffer;
+         pfn_ASurfaceTransaction_setVisibility setVisibility;
+         pfn_ASurfaceTransaction_setBufferTransparency setBufferTransparency;
