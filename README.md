@@ -67,6 +67,7 @@ Everything VideoLAN publishes stays theirs. This repo only holds what differs.
 | mediacodec: flush a drained codec before it decodes again | A disc page left on screen for about 20 s hung Android's player at the next choice: the still had ended the hardware decoder's stream, and it was then fed without a flush. |
 | apple: samplebufferdisplay: draw a subpicture again when its pictures change | The same fault as Android's display, on iOS: a disc's menu stayed at its first drawing, which for a Java menu is an empty one. |
 | android: display: take the video layer off the screen on close | A disc's menus took 20 s to come up on a Chromecast HD, and then stayed black. A closed display only released its layer, which Android leaves on screen with every buffer it was shown: no memory was left for the next decoder, and the software decoder VLC fell back to drew underneath. The layer is now removed. `android/test.sh` covers it. |
+| bluray: do not read ahead of the parser while menus run | A menu could freeze halfway through its opening effect until its background came round again, 38 s later on one disc. VLC reads a quiet background to its end while the parser is still starting, and then waits for all of it to play before it looks at the menu again. |
 
 `patches/libvlcjni/`:
 

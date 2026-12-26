@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sat, 26 Dec 2026 15:42:17 +1100
+Subject: [PATCH] bluray: do not read ahead of the parser while menus run
+
+The parser runs in a thread of its own, behind a queue without an end, and
+gives the clock its references. While it was still starting, the quiet
+background of a menu was read to its end. The clock then held the next read
+until all of that had played, and with it the menu: page effects stopped
+halfway and events waited, for 38 s on one disc.
+
+Read on only once the parser has taken most of what was read before.
+---
+ modules/access/bluray.c | 75 ++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 74 insertions(+), 1 deletion(-)
+
+diff --git a/modules/access/bluray.c b/modules/access/bluray.c
+index 37f14e0f7d..fe1ab1a3d1 100644
+--- a/modules/access/bluray.c
++++ b/modules/access/bluray.c
+@@ -179,6 +179,8 @@ static const char *const ppsz_region_code_text[] = {
+ 
+ #define BD_CLUSTER_SIZE 6144
+ #define BD_READ_SIZE    (10 * BD_CLUSTER_SIZE)
++/* How far reading may get ahead of the parser while menus run */
++#define BD_MENU_READ_AHEAD (4 * BD_CLUSTER_SIZE)
+ 
+ /* Callbacks */
+ static int  blurayOpen (vlc_object_t *);
+@@ -311,6 +313,12 @@ typedef struct
+     es_out_t            *p_out;
+     bool                b_spu_enable;       /* enabled / disabled */
+     vlc_demux_chained_t *p_parser;
++    struct
++    {
++        vlc_mutex_t     lock;
++        vlc_cond_t      wait;
++        size_t          size;
++    } unparsed;
+     bool                b_flushed;
+     bool                b_pl_playing;       /* true when playing playlist */
+ 
+@@ -820,6 +828,9 @@ static int blurayOpen(vlc_object_t *object)
+ 
+     vlc_mutex_init(&p_sys->pl_info_lock);
+     vlc_mutex_init(&p_sys->bdj.lock);
++    vlc_mutex_init(&p_sys->unparsed.lock);
++    vlc_cond_init(&p_sys->unparsed.wait);
++    p_sys->unparsed.size = 0;
+     vlc_mutex_init(&p_sys->read_block_lock); /* used during bd_open_stream() */
+ 
+     /* request sub demuxers to skip continuity check as some split
+@@ -3089,6 +3100,62 @@ static void blurayHandleOverlays(demux_t *p_demux)
+     vlc_mutex_unlock(&p_sys->bdj.lock);
+ }
+ 
++typedef struct
++{
++    block_t self;
++    demux_sys_t *p_sys;
++    size_t i_size;
++    uint8_t p_data[];
++} bluray_block_t;
++
++static void blurayBlockParsed(block_t *p_block)
++{
++    bluray_block_t *p_read = container_of(p_block, bluray_block_t, self);
++    demux_sys_t *p_sys = p_read->p_sys;
++
++    vlc_mutex_lock(&p_sys->unparsed.lock);
++    p_sys->unparsed.size -= p_read->i_size;
++    vlc_cond_signal(&p_sys->unparsed.wait);
++    vlc_mutex_unlock(&p_sys->unparsed.lock);
++    free(p_read);
++}
++
++static block_t *blurayBlockAlloc(demux_sys_t *p_sys, size_t i_size)
++{
++    static const struct vlc_block_callbacks cbs = { .free = blurayBlockParsed };
++
++    bluray_block_t *p_read = malloc(sizeof(*p_read) + i_size);
++    if (unlikely(p_read == NULL))
++        return NULL;
++
++    block_Init(&p_read->self, &cbs, p_read->p_data, i_size);
++    p_read->p_sys = p_sys;
++    p_read->i_size = i_size;
++
++    vlc_mutex_lock(&p_sys->unparsed.lock);
++    p_sys->unparsed.size += i_size;
++    vlc_mutex_unlock(&p_sys->unparsed.lock);
++    return &p_read->self;
++}
++
++/* The parser runs on its own and tells the clock how far the stream got. Read
++ * a quiet menu to its end before the parser says a word, and the clock then
++ * holds the next read, and with it the menu, until all of that has played.
++ * Never waits for long: a paused player stops the parser, and resumes it from
++ * the thread that reads. */
++static bool blurayParserKeepsUp(demux_sys_t *p_sys)
++{
++    const vlc_tick_t deadline = vlc_tick_now() + VLC_TICK_FROM_MS(10);
++
++    vlc_mutex_lock(&p_sys->unparsed.lock);
++    while (p_sys->unparsed.size >= BD_MENU_READ_AHEAD
++        && vlc_cond_timedwait(&p_sys->unparsed.wait, &p_sys->unparsed.lock,
++                              deadline) == 0);
++    const bool b_ret = p_sys->unparsed.size < BD_MENU_READ_AHEAD;
++    vlc_mutex_unlock(&p_sys->unparsed.lock);
++    return b_ret;
++}
++
+ static int blurayDemux(demux_t *p_demux)
+ {
+     demux_sys_t *p_sys = p_demux->p_sys;
+@@ -3114,10 +3181,16 @@ static int blurayDemux(demux_t *p_demux)
+         }
+     }
+ 
++    if (p_sys->b_menu && !blurayParserKeepsUp(p_sys))
++    {
++        blurayHandleOverlays(p_demux);
++        return VLC_DEMUXER_SUCCESS;
++    }
++
+     /* Events and overlays wait for the next read, and ten units of a menu's quiet
+      * background can be seconds of it. */
+     const int i_read = p_sys->b_menu ? BD_CLUSTER_SIZE : BD_READ_SIZE;
+-    block_t *p_block = block_Alloc(i_read);
++    block_t *p_block = blurayBlockAlloc(p_sys, i_read);
+     if (!p_block)
+         return VLC_DEMUXER_EGENERIC;
+ 
