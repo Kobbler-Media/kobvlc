@@ -64,6 +64,19 @@ static void popup(void) {
     sleep_ms(300);
 }
 
+/* An input that read on while paused is ahead by as long, and hears of the disc's next pause that much later. */
+static void a_long_pause_holds_nothing_back(void) {
+    press(libvlc_navigate_activate);
+    check(becomes(libvlc_Paused));
+    sleep_ms(6000);
+    press(libvlc_navigate_activate);
+    check(becomes(libvlc_Playing));
+    check(moves());
+    press(libvlc_navigate_activate);
+    check(becomes(libvlc_Paused));
+    check(!moves());
+}
+
 static void the_menu_pauses_and_resumes(void) {
     film("bdj-transport");
     popup();
@@ -75,6 +88,7 @@ static void the_menu_pauses_and_resumes(void) {
         check(becomes(libvlc_Playing));
         check(moves());
     }
+    a_long_pause_holds_nothing_back();
     stop();
 }
 
@@ -86,8 +100,7 @@ static void the_player_resumes_what_the_menu_paused(void) {
     libvlc_media_player_set_pause(player, false);
     check(becomes(libvlc_Playing));
     check(moves());
-    press(libvlc_navigate_activate);
-    check(becomes(libvlc_Paused));
+    a_long_pause_holds_nothing_back();
     stop();
 }
 
@@ -100,6 +113,23 @@ static void the_menu_resumes_what_the_player_paused(void) {
     press(libvlc_navigate_activate);
     check(becomes(libvlc_Playing));
     check(moves());
+    a_long_pause_holds_nothing_back();
+    stop();
+}
+
+static void a_seek_leaves_the_film_paused(void) {
+    film("bdj-transport");
+    popup();
+    press(libvlc_navigate_activate);
+    check(becomes(libvlc_Paused));
+    libvlc_media_player_set_time(player, 2000000, false);
+    sleep_ms(500);
+    check(!moves());
+    check(libvlc_media_player_get_state(player) == libvlc_Paused);
+    press(libvlc_navigate_activate);
+    check(becomes(libvlc_Playing));
+    check(moves());
+    a_long_pause_holds_nothing_back();
     stop();
 }
 
@@ -141,6 +171,8 @@ static void leaving_a_paused_film_plays(void) {
     press(libvlc_navigate_activate);
     check(lasts(film_ms));
     check(moves());
+    popup();
+    a_long_pause_holds_nothing_back();
     stop();
 }
 
@@ -149,6 +181,7 @@ int main(int argc, char **argv) {
     the_menu_pauses_and_resumes();
     the_player_resumes_what_the_menu_paused();
     the_menu_resumes_what_the_player_paused();
+    a_seek_leaves_the_film_paused();
     a_menu_opens_and_moves_over_a_paused_film();
     a_menu_closes_over_a_paused_film();
     leaving_a_paused_film_plays();

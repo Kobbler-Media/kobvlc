@@ -1,0 +1,239 @@
+From 51eef415f57e19568981ff27f110c1d876d78878 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Mon, 28 Dec 2026 10:53:07 +1100
+Subject: [PATCH] decoder: take back the call for data once the frame is there
+
+A video decoder flushed while paused shows one picture, and has the input
+read on until it can. The input was told to stop when data reached a decoder
+that still waited for its picture. One that gives its pictures from another
+thread, as MediaCodec does, asks again while the picture is on its way, and
+once it was shown nothing took that back. Nor did anything when the decoder
+was resumed or deleted first.
+
+The paused input then read on in real time. A resume of the user's ended
+that, a resume of the disc's did not, and left the input ahead by the length
+of the pause: it slept that off, and heard of the next pause from the disc's
+menu that much later.
+---
+ src/input/decoder.c                           | 40 +++++++++---
+ .../input/decoder/input_decoder_scenarios.c   | 65 +++++++++++++++++++
+ 2 files changed, 95 insertions(+), 10 deletions(-)
+
+diff --git a/src/input/decoder.c b/src/input/decoder.c
+index 927c640d71..59f0169587 100644
+--- a/src/input/decoder.c
++++ b/src/input/decoder.c
+@@ -230,6 +230,7 @@ struct vlc_input_decoder_t
+     vlc_tick_t delay, output_delay;
+     float rate, output_rate;
+     int frames_countdown;
++    bool needs_data;
+     bool paused, output_paused;
+ 
+     bool error;
+@@ -286,6 +287,23 @@ struct vlc_input_decoder_t
+         decoder_priv->cbs->event(decoder_priv, __VA_ARGS__, \
+                                  decoder_priv->cbs_userdata);
+ 
++/* The input reads on while paused for as long as this is on: whatever ends the
++ * need for a frame has to take it back. */
++static void Decoder_SetNeedsData(vlc_input_decoder_t *owner, bool needs_data)
++{
++    if (owner->needs_data == needs_data)
++        return;
++    owner->needs_data = needs_data;
++    decoder_Notify(owner, frame_next_need_data, needs_data);
++}
++
++static void Decoder_SetFramesCountdown(vlc_input_decoder_t *owner, int count)
++{
++    owner->frames_countdown = count;
++    if (count <= 0)
++        Decoder_SetNeedsData(owner, false);
++}
++
+ static inline vlc_input_decoder_t *dec_get_owner( decoder_t *p_dec )
+ {
+     return container_of( p_dec, vlc_input_decoder_t, dec );
+@@ -341,7 +359,8 @@ static void Decoder_PausedForNextFrame(vlc_input_decoder_t *owner)
+     /* Handle all next-frame requests that were sent while the video was
+     *  pausing */
+     int next_request_count = owner->frames_countdown;
+-    owner->frames_countdown = vout_NextPicture(owner->video.vout, next_request_count);
++    Decoder_SetFramesCountdown(owner, vout_NextPicture(owner->video.vout,
++                                                       next_request_count));
+ 
+     assert(next_request_count >= owner->frames_countdown);
+     /* Notify for pictures that are processes by the vout */
+@@ -1568,7 +1587,7 @@ static int ModuleThread_PlayVideo( vlc_input_decoder_t *p_owner, picture_t *p_pi
+ 
+     if (unlikely(p_owner->output_paused && p_owner->frames_countdown > 0))
+     {
+-        p_owner->frames_countdown--;
++        Decoder_SetFramesCountdown(p_owner, p_owner->frames_countdown - 1);
+         vout_PutPicture(p_vout, p_picture);
+         decoder_Notify(p_owner, frame_next_status, 0);
+         return VLC_SUCCESS;
+@@ -1990,7 +2009,7 @@ static void Decoder_VideoDrained(vlc_input_decoder_t *owner)
+             /* Unlikely case where all pictures are already sent to the vout
+              * next queue while draining. This could happen with a burst of
+              * next-frame request near EOF. */
+-            owner->frames_countdown = 0;
++            Decoder_SetFramesCountdown(owner, 0);
+             decoder_Notify(owner, frame_next_status, -EAGAIN);
+         }
+     }
+@@ -2106,7 +2125,7 @@ static void *DecoderThread( void *p_data )
+                 {
+                     /* next-frames are requested but the FIFO is empty, ask for
+                      * more buffering */
+-                    decoder_Notify( p_owner, frame_next_need_data, true );
++                    Decoder_SetNeedsData(p_owner, true);
+                 }
+                 vlc_fifo_Wait( p_owner->p_fifo );
+                 p_owner->b_idle = false;
+@@ -2235,6 +2254,7 @@ CreateDecoder( vlc_object_t *p_parent, const struct vlc_input_decoder_cfg *cfg )
+     p_owner->output_paused = p_owner->paused = false;
+     p_owner->output_pause_date = p_owner->pause_date = VLC_TICK_INVALID;
+     p_owner->frames_countdown = 0;
++    p_owner->needs_data = false;
+ 
+     p_owner->b_waiting = false;
+     p_owner->b_first = true;
+@@ -2584,6 +2604,7 @@ void vlc_input_decoder_Delete( vlc_input_decoder_t *p_owner )
+ 
+     if( !vlc_input_decoder_IsSynchronous( p_owner ) )
+         vlc_join( p_owner->thread, NULL );
++    Decoder_SetNeedsData(p_owner, false);
+ 
+ #ifndef NDEBUG
+     vlc_mutex_lock(&p_owner->subdecs.lock);
+@@ -2724,9 +2745,7 @@ void vlc_input_decoder_DecodeWithStatus(vlc_input_decoder_t *p_owner, vlc_frame_
+             vlc_fifo_WaitCond( p_owner->p_fifo, &p_owner->wait_fifo );
+     }
+ 
+-    if (p_owner->cat == VIDEO_ES && vlc_fifo_IsEmpty(p_owner->p_fifo)
+-     && p_owner->frames_countdown > 0)
+-        decoder_Notify(p_owner, frame_next_need_data, false);
++    Decoder_SetNeedsData(p_owner, false);
+ 
+     vlc_fifo_QueueUnlocked( p_owner->p_fifo, frame );
+     if (status != NULL)
+@@ -2827,6 +2846,7 @@ void vlc_input_decoder_Flush( vlc_input_decoder_t *p_owner )
+      * a row. */
+     p_owner->flushing = true;
+     p_owner->b_draining = false;
++    Decoder_SetNeedsData(p_owner, false);
+ 
+     /* Still buffering, so StartWait() is not called again: the first picture
+      * is the next one. */
+@@ -2946,7 +2966,7 @@ void vlc_input_decoder_ChangePause( vlc_input_decoder_t *p_owner,
+ 
+     p_owner->paused = b_paused;
+     p_owner->pause_date = i_date;
+-    p_owner->frames_countdown = 0;
++    Decoder_SetFramesCountdown(p_owner, 0);
+     vlc_fifo_Signal( p_owner->p_fifo );
+     vlc_fifo_Unlock( p_owner->p_fifo );
+ }
+@@ -3057,7 +3077,7 @@ void vlc_input_decoder_FrameNext( vlc_input_decoder_t *p_owner )
+ 
+     if( p_owner->video.drained && vout_IsEmpty( p_owner->video.vout ) )
+     {
+-        p_owner->frames_countdown = 0;
++        Decoder_SetFramesCountdown(p_owner, 0);
+         decoder_Notify( p_owner, frame_next_status, -EAGAIN );
+         vlc_fifo_Unlock( p_owner->p_fifo );
+         return;
+@@ -3100,7 +3120,7 @@ void vlc_input_decoder_FramePrevious(vlc_input_decoder_t *owner)
+ 
+     if (owner->frames_countdown != -1)
+     {
+-        owner->frames_countdown = -1;
++        Decoder_SetFramesCountdown(owner, -1);
+ 
+         owner->video.pf_pts = vout_FlushAll(owner->video.vout);
+     }
+diff --git a/test/src/input/decoder/input_decoder_scenarios.c b/test/src/input/decoder/input_decoder_scenarios.c
+index 5e239c136d..8d9e609d82 100644
+--- a/test/src/input/decoder/input_decoder_scenarios.c
++++ b/test/src/input/decoder/input_decoder_scenarios.c
+@@ -695,6 +695,63 @@ static int decoder_decode_hoard_on_flush(decoder_t *dec, picture_t *pic)
+     return VLC_SUCCESS;
+ }
+ 
++/* A decoder that gives its pictures from elsewhere than its decode callback, as
++ * hardware ones do: here, when the test asks for one. */
++static decoder_t *async_decoder;
++
++static int decoder_decode_async(decoder_t *dec, picture_t *pic)
++{
++    if (scenario_data.decoder_image_sent < 3)
++    {
++        decoder_QueueVideo(dec, pic);
++        if (++scenario_data.decoder_image_sent == 3)
++        {
++            async_decoder = dec;
++            vlc_sem_post(&scenario_data.wait_ready_to_flush);
++        }
++        return VLC_SUCCESS;
++    }
++    picture_Release(pic);
++    if (++scenario_data.decoder_image_sent == 6)
++        vlc_sem_post(&scenario_data.wait_ready_to_flush);
++    return VLC_SUCCESS;
++}
++
++static uint64_t bytes_read(vlc_player_t *player)
++{
++    vlc_player_Lock(player);
++    const uint64_t bytes = vlc_player_GetStatistics(player)->i_demux_read_bytes;
++    vlc_player_Unlock(player);
++    return bytes;
++}
++
++static void interface_setup_seek_paused(intf_thread_t *intf)
++{
++    vlc_player_t *player = (vlc_player_t *)intf->p_sys;
++    vlc_sem_wait(&scenario_data.wait_ready_to_flush);
++
++    vlc_player_Lock(player);
++    vlc_player_Pause(player);
++    vlc_player_SetTime(player, VLC_TICK_FROM_SEC(10));
++    vlc_player_Unlock(player);
++
++    /* The input goes ahead of the clock for as long as the decoder asks for more. */
++    vlc_sem_wait(&scenario_data.wait_ready_to_flush);
++    vlc_tick_sleep(VLC_TICK_FROM_MS(10));
++    queue_new_picture(async_decoder, VLC_TICK_0 + VLC_TICK_FROM_SEC(10));
++    vlc_tick_sleep(VLC_TICK_FROM_SEC(1));
++
++    const uint64_t before = bytes_read(player);
++    vlc_tick_sleep(VLC_TICK_FROM_SEC(1));
++    const uint64_t after = bytes_read(player);
++    if (after != before)
++    {
++        msg_Err(intf, "read %"PRIu64" bytes while paused", after - before);
++        abort();
++    }
++    vlc_sem_post(&scenario_data.wait_stop);
++}
++
+ #define source_800_600 "mock://video_track_count=1;length=100000000000;video_width=800;video_height=600"
+ struct input_decoder_scenario input_decoder_scenarios[] =
+ {{
+@@ -724,6 +781,14 @@ struct input_decoder_scenario input_decoder_scenarios[] =
+     .decoder_decode = decoder_decode_hoard_before_output,
+     .display_prepare = display_prepare_noop,
+ },
++{
++    .name = "a paused input reads no further once the picture sought is there",
++    .source = source_800_600,
++    .decoder_setup = decoder_i420_800_600_update,
++    .decoder_decode = decoder_decode_async,
++    .display_prepare = display_prepare_noop,
++    .interface_setup = interface_setup_seek_paused,
++},
+ {
+     /* References a seek left a frame-threaded decoder without pin its
+      * pictures until it has decoded well past them: the video output, holding

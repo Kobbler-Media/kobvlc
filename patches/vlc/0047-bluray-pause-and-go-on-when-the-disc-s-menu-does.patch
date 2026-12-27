@@ -1,4 +1,4 @@
-From 1b76d835690a1b7d96052ffd351fed49c29752b1 Mon Sep 17 00:00:00 2001
+From bdb98757d37a5cc37539b7f66587af058e8ddab4 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Mon, 28 Dec 2026 05:00:40 +1100
 Subject: [PATCH] bluray: pause and go on when the disc's menu does
@@ -15,10 +15,10 @@ pause taken back before it was carried out is now taken back from the
 demuxer as well, or the disc went on believing it.
 ---
  include/vlc_demux.h     |  7 +++++
- modules/access/bluray.c | 51 ++++++++++++++++++++++++++--------
+ modules/access/bluray.c | 51 +++++++++++++++++++++++--------
  src/input/demux.c       |  3 ++
- src/input/input.c       | 61 +++++++++++++++++++++++++++++++++++++++--
- 4 files changed, 108 insertions(+), 14 deletions(-)
+ src/input/input.c       | 66 ++++++++++++++++++++++++++++++++++++++---
+ 4 files changed, 111 insertions(+), 16 deletions(-)
 
 diff --git a/include/vlc_demux.h b/include/vlc_demux.h
 index 8e5204b330..45de109ada 100644
@@ -161,19 +161,20 @@ index 372cb05ea8..45119714df 100644
          case DEMUX_FILTER_DISABLE:
              return VLC_EGENERIC;
 diff --git a/src/input/input.c b/src/input/input.c
-index 3bbf99cf9e..55661e863b 100644
+index 3bbf99cf9e..c58014694d 100644
 --- a/src/input/input.c
 +++ b/src/input/input.c
-@@ -79,6 +79,8 @@ static void       ControlPause(input_thread_t *, vlc_tick_t, bool);
+@@ -79,6 +79,9 @@ static void       ControlPause(input_thread_t *, vlc_tick_t, bool);
  
  static int  UpdateTitleSeekpointFromDemux( input_thread_t * );
  static void UpdateGenericFromDemux( input_thread_t * );
++static void ResetFramePrevious( input_thread_t * );
 +static void UpdatePauseFromDemux( input_thread_t * );
 +static void CancelDeferredPause( input_thread_t * );
  static void UpdateTitleListfromDemux( input_thread_t * );
  
  static void MRLSections( const char *, int *, int *, int *, int *);
-@@ -543,6 +545,7 @@ static void MainLoopDemux( input_thread_t *p_input, bool *pb_changed )
+@@ -543,6 +546,7 @@ static void MainLoopDemux( input_thread_t *p_input, bool *pb_changed )
          }
  
          UpdateGenericFromDemux( p_input );
@@ -181,7 +182,7 @@ index 3bbf99cf9e..55661e863b 100644
      }
  
      /* If the input is stopped, we don't signal anything to the es_out and
-@@ -650,6 +653,25 @@ static void MainLoopStatistics( input_thread_t *p_input )
+@@ -650,6 +654,25 @@ static void MainLoopStatistics( input_thread_t *p_input )
   * MainLoop
   * The main input loop.
   */
@@ -207,7 +208,7 @@ index 3bbf99cf9e..55661e863b 100644
  static void MainLoop( input_thread_t *p_input, bool b_interactive )
  {
      vlc_tick_t i_intf_update = 0;
-@@ -682,6 +704,10 @@ static void MainLoop( input_thread_t *p_input, bool b_interactive )
+@@ -682,6 +705,10 @@ static void MainLoop( input_thread_t *p_input, bool b_interactive )
                  b_paused = false;
          }
  
@@ -218,7 +219,7 @@ index 3bbf99cf9e..55661e863b 100644
          if( !b_paused )
          {
              if( !input_priv(p_input)->master->b_eof )
-@@ -770,7 +796,7 @@ static void MainLoop( input_thread_t *p_input, bool b_interactive )
+@@ -770,7 +797,7 @@ static void MainLoop( input_thread_t *p_input, bool b_interactive )
              }
  
              /* Update the wakeup time */
@@ -227,7 +228,22 @@ index 3bbf99cf9e..55661e863b 100644
                  i_wakeup = 0;
              else if( i_wakeup != 0 )
              {
-@@ -2166,7 +2192,7 @@ static bool Control( input_thread_t *p_input,
+@@ -1805,6 +1832,8 @@ static void ControlUnpause( input_thread_t *p_input, vlc_tick_t i_control_date )
+     }
+ 
+     input_priv(p_input)->b_pause_after_buffering = false;
++    ResetFramePrevious( p_input );
++    input_priv(p_input)->next_frame_need_data = false;
+ 
+     /* Switch to play */
+     input_ChangeState( p_input, PLAYING_S, i_control_date );
+@@ -2160,13 +2189,11 @@ static bool Control( input_thread_t *p_input,
+                 case PLAYING_S:
+                     if( priv->i_state == PAUSE_S )
+                     {
+-                        ResetFramePrevious( p_input );
+-                        priv->next_frame_need_data = false;
+                         ControlUnpause( p_input, i_control_date );
                          b_force_update = true;
                      }
                      else
@@ -236,7 +252,7 @@ index 3bbf99cf9e..55661e863b 100644
                      break;
                  case PAUSE_S:
                      if( priv->i_state == PLAYING_S )
-@@ -2702,6 +2728,37 @@ static void UpdateGenericFromDemux( input_thread_t *p_input )
+@@ -2702,6 +2729,37 @@ static void UpdateGenericFromDemux( input_thread_t *p_input )
      }
  }
  
