@@ -60,6 +60,7 @@ Everything VideoLAN publishes stays theirs. This repo only holds what differs.
 | subpictures: keep subtitles inside the display | With the picture larger than the display (cropped to fill, or its black bars trimmed), bitmap subtitles, which are placed on the picture, went off the edge with it. They now move back inside. |
 | contrib: bluray: take libbluray from a prefix | Puts bodyjar where the contribs keep libbluray. |
 | bluray: flag the current title as a menu while one is on screen | libbluray's menu event stopped at the access, so a player could not tell whether the arrow keys were for the disc or for its own controls. The current title carries the menu flag exactly while a menu is up. |
+| bluray: flag the top menu as interactive while it can be called | A player offered the top menu on discs that have none or forbid the call, and choosing it did nothing. Title 0 now carries `libvlc_title_interactive` exactly while `libvlc_media_player_set_title(mp, 0)` would be carried out, and `on_titles_changed` follows each change. In the top menu itself it is set where the disc allows the call, which goes back to the menu's beginning. Of other titles the flag says what the disc's index does, as before. `linux/test.sh` covers it. |
 | bluray: read less at a time while menus run | Menus and their events are only noticed between reads, and a big read of a menu's quiet background took seconds to play out. |
 | nvdec: keep the decoder's data while the decoder uses it | Going from a disc's menu to its film crashed: the new video format released the old picture pool, and the decoder's own data with it. The decoder and each pool now hold a reference. |
 | android: display: draw a subpicture again when its pictures change | Disc menus froze on their first drawing: Android's display redrew the overlay only when its order or place changed, so a moved highlight never showed and an old page stayed over the next one. It now compares the pictures too. |
@@ -102,6 +103,7 @@ android/build.sh arm64 arm   # just these, for trying a change on a device
 linux/build.sh               # work/linux/libvlc-linux-x64-<VERSION>.tar.gz
 ios/build.sh                 # work/ios/libvlc-ios-<VERSION>.tar.gz, on a Mac
 android/test.sh              # host tests of the Android patches, on the tree a build patched
+linux/test.sh <discs>        # plays bodyjar's test discs (its tools/test-discs) in the libvlc linux/build.sh built
 ```
 
 The first build clones the sources into `work/` (and, for Android, downloads VideoLAN's
@@ -144,7 +146,7 @@ Android builds the same VLC as desktop.
 3. `android/build.sh arm64` — the quickest way to find out whether the patches still apply.
    A patch that upstream has taken is deleted here; one that conflicts is fixed in
    `work/libvlcjni/vlc` and exported again (see below). Then `android/test.sh`.
-4. `linux/build.sh`, kobapp's desktop tests against it, and a device try of the Android build.
+4. `linux/build.sh`, `linux/test.sh`, kobapp's desktop tests against it, and a device try of the Android build.
 5. `android/build.sh && android/publish.sh`, `linux/publish.sh`, and bump `libvlc-android`
    and `libvlc-linux` in kobapp's `gradle/libs.versions.toml`.
 
