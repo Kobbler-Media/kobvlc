@@ -1,0 +1,34 @@
+From 88460cd10cd4d26b5b518c86ef61fc2f7c665f51 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 27 Dec 2026 23:25:32 +1100
+Subject: [PATCH] decoder: show the first picture after a flush while
+ buffering
+
+The first picture decoded while buffering is shown at once. After a seek in
+the middle of the buffering it was not: the picture shown before the flush
+still counted as the first, and the next one waited for the buffering to
+end. For a stream of one picture it never ends, and that picture was never
+shown.
+---
+ src/input/decoder.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/input/decoder.c b/src/input/decoder.c
+index ac07dd094c..927c640d71 100644
+--- a/src/input/decoder.c
++++ b/src/input/decoder.c
+@@ -2828,6 +2828,14 @@ void vlc_input_decoder_Flush( vlc_input_decoder_t *p_owner )
+     p_owner->flushing = true;
+     p_owner->b_draining = false;
+ 
++    /* Still buffering, so StartWait() is not called again: the first picture
++     * is the next one. */
++    if( p_owner->b_waiting )
++    {
++        p_owner->b_first = true;
++        p_owner->out_first_ts = VLC_TICK_INVALID;
++    }
++
+     /* Flush video/spu decoder when paused: increment frames_countdown in order
+      * to display one frame/subtitle */
+     if( p_owner->paused && ( cat == VIDEO_ES || cat == SPU_ES )

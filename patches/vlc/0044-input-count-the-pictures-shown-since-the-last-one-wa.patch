@@ -1,0 +1,237 @@
+From 3b1fe81613c4db3465b31614e17686885e18907b Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 27 Dec 2026 23:16:05 +1100
+Subject: [PATCH] input: count the pictures shown since the last one was
+ decoded
+
+The video output's counters were read only when the decoder had a new
+picture, so a picture nothing follows was never counted as displayed: the
+one a disc's Java menu is drawn on, a still, the last of any stream. A
+player waiting for the count to tell that a picture is on screen waited for
+good.
+
+They are now also read each time the input reports its statistics.
+
+The es_out test did not link since es_out came to hold the vout itself; it
+has a mock for that again.
+---
+ src/input/decoder.c          | 39 +++++++++++++++++++++++++-----------
+ src/input/decoder.h          |  7 +++++++
+ src/input/es_out.c           |  8 ++++++++
+ src/input/es_out.h           | 10 +++++++++
+ src/input/es_out_timeshift.c |  1 +
+ src/input/input.c            |  2 ++
+ src/input/test/es_out.c      | 15 ++++++++++++++
+ 7 files changed, 70 insertions(+), 12 deletions(-)
+
+diff --git a/src/input/decoder.c b/src/input/decoder.c
+index 21e3300e1f..ac07dd094c 100644
+--- a/src/input/decoder.c
++++ b/src/input/decoder.c
+@@ -1584,6 +1584,22 @@ static int ModuleThread_PlayVideo( vlc_input_decoder_t *p_owner, picture_t *p_pi
+     return VLC_SUCCESS;
+ }
+ 
++static void Decoder_ReportVideoStats( vlc_input_decoder_t *p_owner,
++                                      unsigned decoded, unsigned lost )
++{
++    unsigned displayed = 0;
++    unsigned vout_lost = 0;
++    unsigned vout_late = 0;
++
++    vlc_fifo_Assert( p_owner->p_fifo );
++
++    if( p_owner->video.vout != NULL )
++        vout_GetResetStatistic( p_owner->video.vout, &displayed, &vout_lost,
++                                &vout_late );
++    decoder_Notify( p_owner, on_new_video_stats, decoded, lost + vout_lost,
++                    displayed, vout_late );
++}
++
+ static void ModuleThread_QueueVideo( decoder_t *p_dec, picture_t *p_pic )
+ {
+     assert( p_pic );
+@@ -1601,21 +1617,20 @@ static void ModuleThread_QueueVideo( decoder_t *p_dec, picture_t *p_pic )
+ 
+     int success = ModuleThread_PlayVideo( p_owner, p_pic );
+ 
+-    unsigned displayed = 0;
+-    unsigned vout_lost = 0;
+-    unsigned vout_late = 0;
+-    if( p_owner->video.vout != NULL )
+-    {
+-        vout_GetResetStatistic( p_owner->video.vout, &displayed, &vout_lost,
+-                                &vout_late );
+-    }
+-    if (success != VLC_SUCCESS)
+-        vout_lost++;
+-
+-    decoder_Notify(p_owner, on_new_video_stats, 1, vout_lost, displayed, vout_late);
++    Decoder_ReportVideoStats( p_owner, 1, success != VLC_SUCCESS ? 1 : 0 );
+     vlc_fifo_Unlock(p_owner->p_fifo);
+ }
+ 
++void vlc_input_decoder_UpdateStats( vlc_input_decoder_t *p_owner )
++{
++    if( p_owner->cat != VIDEO_ES )
++        return;
++
++    vlc_fifo_Lock( p_owner->p_fifo );
++    Decoder_ReportVideoStats( p_owner, 0, 0 );
++    vlc_fifo_Unlock( p_owner->p_fifo );
++}
++
+ static vlc_decoder_device * thumbnailer_get_device( decoder_t *p_dec )
+ {
+     VLC_UNUSED(p_dec);
+diff --git a/src/input/decoder.h b/src/input/decoder.h
+index 5fd28f93fc..27b792dfa8 100644
+--- a/src/input/decoder.h
++++ b/src/input/decoder.h
+@@ -121,6 +121,13 @@ void vlc_input_decoder_StopWait( vlc_input_decoder_t * );
+  */
+ bool vlc_input_decoder_IsEmpty( vlc_input_decoder_t * );
+ 
++/**
++ * Reports what the video output displayed since the last picture was decoded.
++ *
++ * Nothing else would, for a stream whose last picture stays on screen.
++ */
++void vlc_input_decoder_UpdateStats( vlc_input_decoder_t * );
++
+ /**
+  * This function forces the display of the next picture
+  */
+diff --git a/src/input/es_out.c b/src/input/es_out.c
+index b19c921833..be5ca54694 100644
+--- a/src/input/es_out.c
++++ b/src/input/es_out.c
+@@ -4374,6 +4374,14 @@ static int EsOutVaPrivControlLocked(es_out_sys_t *p_sys, input_source_t *source,
+         *pi_group = p_sys->i_group_id;
+         return VLC_SUCCESS;
+     }
++    case ES_OUT_PRIV_UPDATE_STATS:
++    {
++        es_out_id_t *es;
++        foreach_es_then_es_slaves(es)
++            if( es->p_dec )
++                vlc_input_decoder_UpdateStats( es->p_dec );
++        return VLC_SUCCESS;
++    }
+     case ES_OUT_PRIV_SET_EOS:
+     {
+         EsOutDrain(p_sys);
+diff --git a/src/input/es_out.h b/src/input/es_out.h
+index 25823c9ffd..52901e06cd 100644
+--- a/src/input/es_out.h
++++ b/src/input/es_out.h
+@@ -103,6 +103,9 @@ enum es_out_query_private_e
+     /* Get forced group */
+     ES_OUT_PRIV_GET_GROUP_FORCED,                   /* arg1=int * res=cannot fail */
+ 
++    /* Bring the statistics up to date with the outputs */
++    ES_OUT_PRIV_UPDATE_STATS,                       /* res=cannot fail */
++
+     /* Set End Of Stream */
+     ES_OUT_PRIV_SET_EOS,                            /* res=cannot fail */
+ 
+@@ -318,6 +321,13 @@ es_out_GetGroupForced(struct vlc_input_es_out *out)
+     return i_group;
+ }
+ 
++static inline void
++es_out_UpdateStats(struct vlc_input_es_out *out)
++{
++    int i_ret = es_out_PrivControl(out, ES_OUT_PRIV_UPDATE_STATS);
++    assert( !i_ret );
++}
++
+ static inline void
+ es_out_Eos(struct vlc_input_es_out *out)
+ {
+diff --git a/src/input/es_out_timeshift.c b/src/input/es_out_timeshift.c
+index 798593907c..cfdf1fd8c3 100644
+--- a/src/input/es_out_timeshift.c
++++ b/src/input/es_out_timeshift.c
+@@ -828,6 +828,7 @@ static int PrivControlLocked(struct vlc_input_es_out *p_tsout,
+         return ControlLockedSetFramePrevious(p_sys, in);
+     }
+     case ES_OUT_PRIV_GET_GROUP_FORCED:
++    case ES_OUT_PRIV_UPDATE_STATS:
+         return es_out_in_vaPrivControl( p_sys->p_out, in, i_query, args );
+     /* Invalid queries for this es_out level */
+     case ES_OUT_PRIV_SET_ES:
+diff --git a/src/input/input.c b/src/input/input.c
+index 3dc3268bb0..3bbf99cf9e 100644
+--- a/src/input/input.c
++++ b/src/input/input.c
+@@ -633,6 +633,8 @@ static void MainLoopStatistics( input_thread_t *p_input )
+ 
+     if (priv->stats != NULL)
+     {
++        es_out_UpdateStats( priv->p_es_out );
++
+         struct input_stats_t new_stats;
+         input_stats_Compute(priv->stats, &new_stats);
+ 
+diff --git a/src/input/test/es_out.c b/src/input/test/es_out.c
+index 1181c1e785..e722b66df8 100644
+--- a/src/input/test/es_out.c
++++ b/src/input/test/es_out.c
+@@ -58,6 +58,7 @@ struct vlc_input_decoder_t {
+     bool drained;
+     bool started;
+     unsigned flush_count;
++    unsigned stats_count;
+ };
+ 
+ static struct vlc_list opened_decoders;
+@@ -108,6 +109,7 @@ vlc_input_decoder_New(vlc_object_t *parent,
+     dec->drained = false;
+     dec->started = false;
+     dec->flush_count = 0;
++    dec->stats_count = 0;
+     vlc_list_append(&dec->node, &opened_decoders);
+     return dec;
+ }
+@@ -190,6 +192,11 @@ void vlc_input_decoder_Flush(vlc_input_decoder_t *owner)
+     owner->flush_count++;
+ }
+ 
++void vlc_input_decoder_UpdateStats(vlc_input_decoder_t *owner)
++{
++    owner->stats_count++;
++}
++
+ size_t vlc_input_decoder_GetFifoSize(vlc_input_decoder_t *owner)
+ {
+     (void)owner;
+@@ -304,6 +311,12 @@ void input_resource_StopFreeVout(input_resource_t *p_resource)
+     (void)p_resource;
+ }
+ 
++vout_thread_t *input_resource_HoldVout(input_resource_t *p_resource)
++{
++    (void)p_resource;
++    return NULL;
++}
++
+ void input_rate_Add(input_rate_t *counter, uintmax_t val)
+ {
+     (void)counter; (void)val;
+@@ -497,6 +510,7 @@ static void test_playback(void)
+     }
+ 
+     es_out_SetPCR(&out->out, VLC_TICK_0 + VLC_TICK_FROM_MS(300));
++    es_out_UpdateStats(out);
+ 
+     {
+         size_t count = 0;
+@@ -504,6 +518,7 @@ static void test_playback(void)
+         vlc_list_foreach(dec, &opened_decoders, node)
+         {
+             assert(dec->started == true);
++            assert(dec->stats_count == 1);
+             count++;
+         }
+         assert(count == 2);

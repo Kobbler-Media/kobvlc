@@ -1,0 +1,206 @@
+From 056ad1ea41b1db145e82f66e3ad625aafeb3f39a Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Sun, 27 Dec 2026 23:22:37 +1100
+Subject: [PATCH] bluray: keep a picture under a menu that has no video
+
+A Java menu without video is drawn on one black picture, sent once. Calling
+the top menu, also in vain, choosing a title or seeking empties the video
+output, and the picture was gone: the output had nothing to draw the menu
+on, and the old title stayed on screen while the disc went on. Turning the
+video off and on, as on Android when the screen has been off, left the menu
+black: the new decoder never got a picture.
+
+The picture is now sent again each time, unless the video is turned off.
+---
+ modules/access/bluray.c | 70 ++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 62 insertions(+), 8 deletions(-)
+
+diff --git a/modules/access/bluray.c b/modules/access/bluray.c
+index 46f79c235f..6a388e5b85 100644
+--- a/modules/access/bluray.c
++++ b/modules/access/bluray.c
+@@ -559,6 +559,18 @@ static void FindMountPoint(char **file)
+  * BD-J background video
+  *****************************************************************************/
+ 
++static void blurayInitBackgroundFormat(es_format_t *p_fmt)
++{
++    es_format_Init(p_fmt, VIDEO_ES, VLC_CODEC_I420);
++    video_format_Setup(&p_fmt->video, VLC_CODEC_I420,
++                       1920, 1080, 1920, 1080, 1, 1);
++    p_fmt->i_priority = ES_PRIORITY_NOT_SELECTABLE;
++    p_fmt->i_id = 0x1011;
++    p_fmt->i_group = 1;
++    p_fmt->video.i_frame_rate = 1; p_fmt->video.i_frame_rate_base = 1;
++    p_fmt->b_packetized = true;
++}
++
+ static void bluraySendBackgroundImage(vlc_object_t *p_obj,
+                                       es_out_t *p_dst_out,
+                                       es_out_id_t *p_es,
+@@ -1204,6 +1216,7 @@ typedef struct
+     struct
+     {
+         es_out_id_t *p_video_es;
++        bool b_background; /* it holds our own picture, not the disc's */
+         size_t channels[MAX_OVERLAY];
+     } overlay;
+     es_out_t es_out;
+@@ -1220,6 +1233,7 @@ enum
+     BLURAY_ES_OUT_CONTROL_DISABLE_LOW_DELAY,
+     BLURAY_ES_OUT_CONTROL_CREATE_OVERLAY,
+     BLURAY_ES_OUT_CONTROL_DELETE_OVERLAY,
++    BLURAY_ES_OUT_CONTROL_RESTORE_BACKGROUND,
+     BLURAY_ES_OUT_CONTROL_RANDOM_ACCESS,
+ };
+ 
+@@ -1296,6 +1310,7 @@ static es_out_id_t *bluray_esOutAddUnlocked(bluray_esout_priv_t *esout_priv,
+         es_out_Control(esout_priv->p_dst_out, ES_OUT_VOUT_SET_MOUSE_EVENT, p_es,
+                        onMouseEvent, p_demux);
+         esout_priv->overlay.p_video_es = p_es;
++        esout_priv->overlay.b_background = false;
+     }
+ 
+     es_format_Clean(&fmt);
+@@ -1381,6 +1396,25 @@ static void bluray_esOutDel(es_out_t *p_out, es_out_id_t *p_es)
+     vlc_mutex_unlock(&esout_priv->lock);
+ }
+ 
++static void bluray_esOutRestoreBackgroundUnlocked(bluray_esout_priv_t *esout_priv)
++{
++    if(!esout_priv->overlay.p_video_es || !esout_priv->overlay.b_background)
++        return;
++
++    /* Sending the picture selects its ES, which is not ours to turn on */
++    bool b_selected = false;
++    es_out_Control(esout_priv->p_dst_out, ES_OUT_GET_ES_STATE,
++                   esout_priv->overlay.p_video_es, &b_selected);
++    if(!b_selected)
++        return;
++
++    es_format_t fmt;
++    blurayInitBackgroundFormat(&fmt);
++    bluraySendBackgroundImage(esout_priv->p_obj, esout_priv->p_dst_out,
++                              esout_priv->overlay.p_video_es, &fmt.video);
++    es_format_Clean(&fmt);
++}
++
+ static int bluray_esOutControl(es_out_t *p_out, input_source_t *in, int i_query, va_list args)
+ {
+     VLC_UNUSED(in);
+@@ -1463,17 +1497,11 @@ static int bluray_esOutControl(es_out_t *p_out, input_source_t *in, int i_query,
+             if(!esout_priv->overlay.p_video_es)
+             {
+                 es_format_t fmt;
+-                es_format_Init(&fmt, VIDEO_ES, VLC_CODEC_I420);
+-                video_format_Setup(&fmt.video, VLC_CODEC_I420,
+-                                   1920, 1080, 1920, 1080, 1, 1);
+-                fmt.i_priority = ES_PRIORITY_NOT_SELECTABLE;
+-                fmt.i_id = 0x1011;
+-                fmt.i_group = 1;
+-                fmt.video.i_frame_rate = 1; fmt.video.i_frame_rate_base = 1;
+-                fmt.b_packetized = true;
++                blurayInitBackgroundFormat(&fmt);
+                 esout_priv->overlay.p_video_es = bluray_esOutAddUnlocked(esout_priv, &fmt);
+                 if(esout_priv->overlay.p_video_es)
+                 {
++                    esout_priv->overlay.b_background = true;
+                     bluraySendBackgroundImage(esout_priv->p_obj,
+                                               esout_priv->p_dst_out,
+                                               esout_priv->overlay.p_video_es,
+@@ -1495,6 +1523,13 @@ static int bluray_esOutControl(es_out_t *p_out, input_source_t *in, int i_query,
+             break;
+         }
+ 
++        case BLURAY_ES_OUT_CONTROL_RESTORE_BACKGROUND:
++        {
++            bluray_esOutRestoreBackgroundUnlocked(esout_priv);
++            i_ret = VLC_SUCCESS;
++            break;
++        }
++
+         case BLURAY_ES_OUT_CONTROL_DELETE_OVERLAY:
+         {
+             int i_plane = va_arg(args, int);
+@@ -1574,6 +1609,7 @@ static es_out_t *esOutNew(vlc_object_t *p_obj, es_out_t *p_dst_out, void *priv)
+     esout_priv->selected.i_audio_pid = -1;
+     esout_priv->selected.i_spu_pid = -1;
+     esout_priv->overlay.p_video_es = NULL;
++    esout_priv->overlay.b_background = false;
+     for(size_t i=0; i<MAX_OVERLAY; i++)
+         esout_priv->overlay.channels[i] = VOUT_SPU_CHANNEL_INVALID;
+     vlc_mutex_init(&esout_priv->lock);
+@@ -2450,6 +2486,16 @@ static void blurayOnUserStreamSelection(demux_t *p_demux, int i_pid)
+     vlc_mutex_unlock(&p_sys->pl_info_lock);
+ }
+ 
++/* A seek or another title empties the decoders and the vout, whether or not the
++ * disc follows, and video turned on again has a new decoder. The disc sends its
++ * video again, but only we have the picture a menu without video is drawn on,
++ * and without one the vout draws nothing. */
++static void blurayRestoreBackground(demux_t *p_demux)
++{
++    demux_sys_t *p_sys = p_demux->p_sys;
++    es_out_Control(p_sys->p_out, BLURAY_ES_OUT_CONTROL_RESTORE_BACKGROUND);
++}
++
+ /*****************************************************************************
+  * blurayControl: handle the controls
+  *****************************************************************************/
+@@ -2485,6 +2531,8 @@ static int blurayControl(demux_t *p_demux, int query, va_list args)
+     {
+         int i_id = va_arg(args, int);
+         blurayOnUserStreamSelection(p_demux, i_id);
++        if (i_id == 0x1011)
++            blurayRestoreBackground(p_demux);
+         break;
+     }
+     case DEMUX_SET_ES_LIST:
+@@ -2495,6 +2543,7 @@ static int blurayControl(demux_t *p_demux, int query, va_list args)
+         if (bluraySetTitle(p_demux, i_title) != VLC_SUCCESS) {
+             /* make sure GUI restores the old setting in title menu ... */
+             p_sys->updates |= INPUT_UPDATE_TITLE | INPUT_UPDATE_SEEKPOINT;
++            blurayRestoreBackground(p_demux);
+             return VLC_EGENERIC;
+         }
+         blurayRestartParser(p_demux, true, false);
+@@ -2502,6 +2551,7 @@ static int blurayControl(demux_t *p_demux, int query, va_list args)
+         p_sys->b_draining = false;
+         es_out_Control(p_demux->out, ES_OUT_RESET_PCR);
+         es_out_Control(p_sys->p_out, BLURAY_ES_OUT_CONTROL_FLAG_DISCONTINUITY);
++        blurayRestoreBackground(p_demux);
+         break;
+     }
+     case DEMUX_SET_SEEKPOINT:
+@@ -2513,6 +2563,7 @@ static int blurayControl(demux_t *p_demux, int query, va_list args)
+         p_sys->b_draining = false;
+         es_out_Control(p_demux->out, ES_OUT_RESET_PCR);
+         p_sys->updates |= INPUT_UPDATE_SEEKPOINT;
++        blurayRestoreBackground(p_demux);
+         break;
+     }
+     case DEMUX_TEST_AND_CLEAR_FLAGS:
+@@ -2570,6 +2621,7 @@ static int blurayControl(demux_t *p_demux, int query, va_list args)
+         notifyDiscontinuityToParser(p_sys);
+         p_sys->b_draining = false;
+         es_out_Control(p_sys->p_out, BLURAY_ES_OUT_CONTROL_FLAG_DISCONTINUITY);
++        blurayRestoreBackground(p_demux);
+         return VLC_SUCCESS;
+     }
+     case DEMUX_GET_TIME:
+@@ -2598,6 +2650,7 @@ static int blurayControl(demux_t *p_demux, int query, va_list args)
+         notifyDiscontinuityToParser(p_sys);
+         p_sys->b_draining = false;
+         es_out_Control(p_sys->p_out, BLURAY_ES_OUT_CONTROL_FLAG_DISCONTINUITY);
++        blurayRestoreBackground(p_demux);
+         return VLC_SUCCESS;
+     }
+ 
+@@ -3004,6 +3057,7 @@ static void blurayHandleEvent(demux_t *p_demux, const BD_EVENT *e, bool b_delaye
+         blurayRestartParser(p_demux, true, true);
+         notifyDiscontinuityToParser(p_sys);
+         es_out_Control(p_sys->p_out, ES_OUT_RESET_PCR);
++        blurayRestoreBackground(p_demux);
+         break;
+ #if BLURAY_VERSION >= BLURAY_VERSION_CODE(0,8,1)
+     case BD_EVENT_UO_MASK_CHANGED:
