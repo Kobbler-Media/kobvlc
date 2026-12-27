@@ -1,0 +1,276 @@
+From 1b76d835690a1b7d96052ffd351fed49c29752b1 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Mon, 28 Dec 2026 05:00:40 +1100
+Subject: [PATCH] bluray: pause and go on when the disc's menu does
+
+A disc pauses its film from its own menu by setting the rate to 0, which
+libbluray reports with BD_EVENT_STILL. The access ignored it, so the menu
+said the film was paused while it ran on. The demuxer now asks the input to
+pause or go on, which then does as for a pause of the user's, and the disc
+hears of either through DEMUX_SET_PAUSE_STATE.
+
+Nothing is demuxed while paused, but the menu goes on and may let the film
+go on too: the input lets the demuxer take the disc's events meanwhile. A
+pause taken back before it was carried out is now taken back from the
+demuxer as well, or the disc went on believing it.
+---
+ include/vlc_demux.h     |  7 +++++
+ modules/access/bluray.c | 51 ++++++++++++++++++++++++++--------
+ src/input/demux.c       |  3 ++
+ src/input/input.c       | 61 +++++++++++++++++++++++++++++++++++++++--
+ 4 files changed, 108 insertions(+), 14 deletions(-)
+
+diff --git a/include/vlc_demux.h b/include/vlc_demux.h
+index 8e5204b330..45de109ada 100644
+--- a/include/vlc_demux.h
++++ b/include/vlc_demux.h
+@@ -53,6 +53,9 @@
+ #define INPUT_UPDATE_SEEKPOINT  0x0020
+ #define INPUT_UPDATE_META       0x0040
+ #define INPUT_UPDATE_TITLE_LIST 0x0100
++/* The stream itself pauses or goes on, as a disc does from its menu */
++#define INPUT_UPDATE_PAUSE      0x0200
++#define INPUT_UPDATE_RESUME     0x0400
+ 
+ /* Demux module descriptor helpers */
+ #define add_file_extension(ext) add_shortcut("ext-" ext)
+@@ -281,6 +284,10 @@ enum demux_query_e
+     DEMUX_NAV_POPUP,
+     /** Activate disc Root Menu. Can fail */
+     DEMUX_NAV_MENU,            /* res=can fail */
++    /** Let the menu go on while paused, when nothing is demuxed: its changes
++     * are told by DEMUX_TEST_AND_CLEAR_FLAGS. Called many times a second.
++     * Can fail, if nothing goes on */
++    DEMUX_NAV_PAUSED,
+     /** Enable/Disable a demux filter
+      * \warning This has limited support, and is likely to break if more than
+      * a single demux_filter is present in the chain. This is not guaranteed to
+diff --git a/modules/access/bluray.c b/modules/access/bluray.c
+index 6a388e5b85..6930ba357c 100644
+--- a/modules/access/bluray.c
++++ b/modules/access/bluray.c
+@@ -482,6 +482,7 @@ static es_out_t *esOutNew(vlc_object_t*, es_out_t *, void *);
+ 
+ static int   blurayControl(demux_t *, int, va_list);
+ static int   blurayDemux(demux_t *);
++static void  blurayHandleQueuedEvents(demux_t *);
+ 
+ static void  blurayInitTitles(demux_t *p_demux, uint32_t menu_titles);
+ static int   bluraySetTitle(demux_t *p_demux, int i_title);
+@@ -2738,6 +2739,11 @@ static int blurayControl(demux_t *p_demux, int query, va_list args)
+             return sendKeyEvent(p_sys, BD_VK_POPUP);
+         }
+         return VLC_EGENERIC;
++    case DEMUX_NAV_PAUSED:
++        if (!p_sys->b_menu)
++            return VLC_EGENERIC;
++        blurayHandleQueuedEvents(p_demux);
++        break;
+ 
+     case DEMUX_GET_TYPE:
+     {
+@@ -3116,6 +3122,11 @@ static void blurayHandleEvent(demux_t *p_demux, const BD_EVENT *e, bool b_delaye
+     /*
+      * playback control events
+      */
++    case BD_EVENT_STILL:
++        /* The disc's own menu pauses, or goes on */
++        p_sys->updates &= ~(INPUT_UPDATE_PAUSE | INPUT_UPDATE_RESUME);
++        p_sys->updates |= e->param ? INPUT_UPDATE_PAUSE : INPUT_UPDATE_RESUME;
++        break;
+     case BD_EVENT_STILL_TIME:
+         blurayStillImage(p_demux, e->param);
+         break;
+@@ -3228,6 +3239,28 @@ static bool blurayParserKeepsUp(demux_sys_t *p_sys)
+     return b_ret;
+ }
+ 
++static void blurayFinishEvents(demux_t *p_demux)
++{
++    demux_sys_t *p_sys = p_demux->p_sys;
++
++    /* Process delayed selections events */
++    for(int i=0; i<p_sys->events_delayed.i_size; i++)
++        blurayHandleEvent(p_demux, &p_sys->events_delayed.p_elems[i], true);
++    p_sys->events_delayed.i_size = 0;
++
++    blurayHandleOverlays(p_demux);
++}
++
++static void blurayHandleQueuedEvents(demux_t *p_demux)
++{
++    demux_sys_t *p_sys = p_demux->p_sys;
++    BD_EVENT e;
++
++    while (bd_get_event(p_sys->bluray, &e) && e.event != BD_EVENT_NONE)
++        blurayHandleEvent(p_demux, &e, false);
++    blurayFinishEvents(p_demux);
++}
++
+ static int blurayDemux(demux_t *p_demux)
+ {
+     demux_sys_t *p_sys = p_demux->p_sys;
+@@ -3270,22 +3303,16 @@ static int blurayDemux(demux_t *p_demux)
+ 
+     if (p_sys->b_menu == false) {
+         nread = bd_read(p_sys->bluray, p_block->p_buffer, i_read);
+-        while (bd_get_event(p_sys->bluray, &e))
+-            blurayHandleEvent(p_demux, &e, false);
+     } else {
+         nread = bd_read_ext(p_sys->bluray, p_block->p_buffer, i_read, &e);
+-        while (e.event != BD_EVENT_NONE) {
++        if (e.event != BD_EVENT_NONE)
+             blurayHandleEvent(p_demux, &e, false);
+-            bd_get_event(p_sys->bluray, &e);
+-        }
+     }
+-
+-    /* Process delayed selections events */
+-    for(int i=0; i<p_sys->events_delayed.i_size; i++)
+-        blurayHandleEvent(p_demux, &p_sys->events_delayed.p_elems[i], true);
+-    p_sys->events_delayed.i_size = 0;
+-
+-    blurayHandleOverlays(p_demux);
++    /* What was queued while reading comes after what was read. */
++    if (!p_sys->b_menu || nread <= 0)
++        blurayHandleQueuedEvents(p_demux);
++    else
++        blurayFinishEvents(p_demux);
+ 
+     if (nread <= 0) {
+         block_Release(p_block);
+diff --git a/src/input/demux.c b/src/input/demux.c
+index 372cb05ea8..45119714df 100644
+--- a/src/input/demux.c
++++ b/src/input/demux.c
+@@ -515,6 +515,8 @@ int demux_vaControl( demux_t *demux, int query, va_list args )
+                 return demux->ops->demux.nav_menu(demux);
+             }
+             return VLC_EGENERIC;
++        case DEMUX_NAV_PAUSED:
++            return VLC_EGENERIC;
+         case DEMUX_FILTER_ENABLE:
+             if (demux->ops->demux.filter_enable != NULL) {
+                 return demux->ops->demux.filter_enable(demux);
+@@ -657,6 +659,7 @@ int demux_vaControlHelper( stream_t *s,
+         case DEMUX_NAV_RIGHT:
+         case DEMUX_NAV_POPUP:
+         case DEMUX_NAV_MENU:
++        case DEMUX_NAV_PAUSED:
+         case DEMUX_FILTER_ENABLE:
+         case DEMUX_FILTER_DISABLE:
+             return VLC_EGENERIC;
+diff --git a/src/input/input.c b/src/input/input.c
+index 3bbf99cf9e..55661e863b 100644
+--- a/src/input/input.c
++++ b/src/input/input.c
+@@ -79,6 +79,8 @@ static void       ControlPause(input_thread_t *, vlc_tick_t, bool);
+ 
+ static int  UpdateTitleSeekpointFromDemux( input_thread_t * );
+ static void UpdateGenericFromDemux( input_thread_t * );
++static void UpdatePauseFromDemux( input_thread_t * );
++static void CancelDeferredPause( input_thread_t * );
+ static void UpdateTitleListfromDemux( input_thread_t * );
+ 
+ static void MRLSections( const char *, int *, int *, int *, int *);
+@@ -543,6 +545,7 @@ static void MainLoopDemux( input_thread_t *p_input, bool *pb_changed )
+         }
+ 
+         UpdateGenericFromDemux( p_input );
++        UpdatePauseFromDemux( p_input );
+     }
+ 
+     /* If the input is stopped, we don't signal anything to the es_out and
+@@ -650,6 +653,25 @@ static void MainLoopStatistics( input_thread_t *p_input )
+  * MainLoop
+  * The main input loop.
+  */
++#define INPUT_NAV_PAUSED_SLEEP VLC_TICK_FROM_MS(40)
++
++/* Nothing is demuxed while paused, but a disc's menu goes on, and may let the
++ * film go on too. */
++static bool MainLoopNavPaused( input_thread_t *p_input )
++{
++    input_source_t *p_master = input_priv(p_input)->master;
++
++    if( !p_master->b_title_demux
++     || demux_Control( p_master->p_demux, DEMUX_NAV_PAUSED ) )
++        return false;
++
++    if( demux_TestAndClearFlags( p_master->p_demux, INPUT_UPDATE_TITLE_LIST ) )
++        UpdateTitleListfromDemux( p_input );
++    UpdateTitleSeekpointFromDemux( p_input );
++    UpdatePauseFromDemux( p_input );
++    return true;
++}
++
+ static void MainLoop( input_thread_t *p_input, bool b_interactive )
+ {
+     vlc_tick_t i_intf_update = 0;
+@@ -682,6 +704,10 @@ static void MainLoop( input_thread_t *p_input, bool b_interactive )
+                 b_paused = false;
+         }
+ 
++        const bool b_nav_paused = b_paused && MainLoopNavPaused( p_input );
++        if( b_nav_paused )
++            i_wakeup = vlc_tick_now() + INPUT_NAV_PAUSED_SLEEP;
++
+         if( !b_paused )
+         {
+             if( !input_priv(p_input)->master->b_eof )
+@@ -770,7 +796,7 @@ static void MainLoop( input_thread_t *p_input, bool b_interactive )
+             }
+ 
+             /* Update the wakeup time */
+-            if( input_priv(p_input)->next_frame_need_data )
++            if( input_priv(p_input)->next_frame_need_data || b_nav_paused )
+                 i_wakeup = 0;
+             else if( i_wakeup != 0 )
+             {
+@@ -2166,7 +2192,7 @@ static bool Control( input_thread_t *p_input,
+                         b_force_update = true;
+                     }
+                     else
+-                        priv->b_pause_after_buffering = false;
++                        CancelDeferredPause( p_input );
+                     break;
+                 case PAUSE_S:
+                     if( priv->i_state == PLAYING_S )
+@@ -2702,6 +2728,37 @@ static void UpdateGenericFromDemux( input_thread_t *p_input )
+     }
+ }
+ 
++static void CancelDeferredPause( input_thread_t *p_input )
++{
++    input_thread_private_t *priv = input_priv(p_input);
++
++    if( !priv->b_pause_after_buffering )
++        return;
++    priv->b_pause_after_buffering = false;
++    demux_Control( priv->master->p_demux, DEMUX_SET_PAUSE_STATE, false );
++}
++
++static void UpdatePauseFromDemux( input_thread_t *p_input )
++{
++    const int i_state = input_priv(p_input)->i_state;
++    const unsigned flags =
++        demux_TestAndClearFlags( input_priv(p_input)->master->p_demux,
++                                 INPUT_UPDATE_PAUSE | INPUT_UPDATE_RESUME );
++
++    if( flags & INPUT_UPDATE_PAUSE )
++    {
++        if( i_state == PLAYING_S )
++            ControlPause( p_input, vlc_tick_now(), true );
++    }
++    else if( flags & INPUT_UPDATE_RESUME )
++    {
++        if( i_state == PAUSE_S )
++            ControlUnpause( p_input, vlc_tick_now() );
++        else
++            CancelDeferredPause( p_input );
++    }
++}
++
+ static void UpdateTitleListfromDemux( input_thread_t *p_input )
+ {
+     input_thread_private_t *priv = input_priv(p_input);

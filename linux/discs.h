@@ -32,12 +32,17 @@ static void fail(const char *what, int line) {
     exit(1);
 }
 
-static bool reaches(int wanted, bool can_call) {
+static inline bool reaches(int wanted, bool can_call) {
     for (int waited = 0; waited < PATIENCE_MS; waited += 20) {
         if (title() == wanted && callable() == can_call) return true;
         sleep_ms(20);
     }
     return false;
+}
+
+static inline void press(libvlc_navigate_mode_t key) {
+    libvlc_media_player_navigate(player, key);
+    sleep_ms(300);
 }
 
 static void load(const char *name, const char *option) {
@@ -57,7 +62,7 @@ static void stop(void) {
     printf("%s: ok\n", disc);
 }
 
-static void call(void) { libvlc_media_player_set_title(player, TOP_MENU); }
+static inline void call(void) { libvlc_media_player_set_title(player, TOP_MENU); }
 
 static void open_vlc(int argc, char **argv) {
     if (argc != 2) exit(2);
