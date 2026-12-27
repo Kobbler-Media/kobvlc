@@ -1,0 +1,41 @@
+From de57c64736476db677c99b4a8dca310344c3a657 Mon Sep 17 00:00:00 2001
+From: Kobbler-Media <dev@kobbler.invalid>
+Date: Mon, 28 Dec 2026 05:00:40 +1100
+Subject: [PATCH] vout: subpictures: subtitles beside a disc's menu are the
+ primary ones
+
+Every channel after the first was taken for secondary subtitles, which are
+drawn 100 pixels higher. On a disc with menus the menu's overlay has a
+channel already, so the subtitles were never at their place.
+---
+ src/video_output/vout_subpictures.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/video_output/vout_subpictures.c b/src/video_output/vout_subpictures.c
+index cfa915eb1f..9d6973f175 100644
+--- a/src/video_output/vout_subpictures.c
++++ b/src/video_output/vout_subpictures.c
+@@ -285,7 +285,14 @@ static ssize_t spu_GetFreeChannelId(spu_t *spu, enum vlc_vout_order *order)
+ 
+     size_t id;
+     if (order)
++    {
++        /* Only subtitles come with a clock: a disc's menu or an OSD does not
++         * make them the secondary ones. */
+         *order = VLC_VOUT_ORDER_PRIMARY;
++        for (size_t i = VOUT_SPU_CHANNEL_OSD_COUNT; i < sys->channels.size; ++i)
++            if (sys->channels.data[i].clock != NULL)
++                *order = VLC_VOUT_ORDER_SECONDARY;
++    }
+     for (id = VOUT_SPU_CHANNEL_OSD_COUNT; id < sys->channels.size + 1; ++id)
+     {
+         bool used = false;
+@@ -294,8 +301,6 @@ static ssize_t spu_GetFreeChannelId(spu_t *spu, enum vlc_vout_order *order)
+             if (sys->channels.data[i].id == id)
+             {
+                 used = true;
+-                if (order)
+-                    *order = VLC_VOUT_ORDER_SECONDARY;
+                 break;
+             }
+         }

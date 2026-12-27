@@ -10,7 +10,7 @@ LIB="$WORK/linux/pkg/lib"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
-for test in top-menu-test menu-picture-test pause-test; do
+for test in top-menu-test menu-picture-test pause-test streams-test; do
   cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$WORK/linux/stage/opt/kobvlc/include" \
     "$ROOT/linux/$test.c" -L"$LIB" -lvlc -lvlccore -o "$OUT/$test"
   # The package has libvlc under one name, without its soname's number.
