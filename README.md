@@ -156,8 +156,7 @@ Android builds the same VLC as desktop.
 5. `android/build.sh && android/publish.sh`, `linux/publish.sh`, and bump `libvlc-android`
    and `libvlc-linux` in kobapp's `gradle/libs.versions.toml`.
 
-libvlcjni moves by setting `LIBVLCJNI_COMMIT` (and `LIBVLCJNI_REF`, the ref to fetch it
-from: `refs/merge-requests/246/head` until that MR merges, then `master`). A vlcj release may
+libvlcjni moves by setting `LIBVLCJNI_COMMIT`, which is fetched by its hash. A vlcj release may
 need a newer VLC than the one pinned; its natives say which libvlc API it binds.
 
 Every patch here is written to be sent upstream; each one VideoLAN takes is one less to carry.

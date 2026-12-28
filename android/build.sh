@@ -32,7 +32,7 @@ mkdir -p "$WORK"
 # libvlcjni, reset to the pin with our patches applied. The VLC patches join its own
 # series, after upstream's, so the lot applies in order below.
 [ -d "$JNI/.git" ] || git clone -q "$LIBVLCJNI_URL" "$JNI"
-git -C "$JNI" cat-file -e "$LIBVLCJNI_COMMIT" 2>/dev/null || git -C "$JNI" fetch -q origin "$LIBVLCJNI_REF"
+git -C "$JNI" cat-file -e "$LIBVLCJNI_COMMIT" 2>/dev/null || git -C "$JNI" fetch -q origin "$LIBVLCJNI_COMMIT"
 # A run that stopped on a patch that no longer applies leaves the series half applied.
 git -C "$JNI" am --abort 2>/dev/null || true
 git -C "$JNI" reset -q --hard "$LIBVLCJNI_COMMIT"

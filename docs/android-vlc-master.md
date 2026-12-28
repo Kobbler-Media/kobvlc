@@ -22,8 +22,9 @@ buffering) had nowhere to go on Android.
 ## How
 
 - **libvlcjni at [MR !246](https://code.videolan.org/videolan/libvlcjni/-/merge_requests/246)**,
-  "Port libvlcjni to the reworked libvlc 4 API": open, CI green, unchanged since 2026-10-30.
-  `android/build.sh` fetches it from `LIBVLCJNI_REF`, since `origin` does not carry MR refs.
+  "Port libvlcjni to the reworked libvlc 4 API": open.
+  `android/build.sh` fetches the commit by its hash, as `origin` does not carry MR refs and a rebase
+  drops the commit from the MR's.
 - **VLC at `VLC_COMMIT`**, not the MR's `VLC_TESTED_HASH` (`15b71e3f`): Android went straight to
   desktop's VLC. libvlc's API differs between the two only in `libvlc_audio_flush_cb`, which
   libvlcjni does not use. libvlcjni's own VLC patches apply to it unchanged.
@@ -66,7 +67,7 @@ resume after a long pause on a burst read.
 
 ## Open
 
-- **Follow the MR.** Move `LIBVLCJNI_COMMIT` to the merge commit (`LIBVLCJNI_REF=master`) once
+- **Follow the MR.** Move `LIBVLCJNI_COMMIT` to the merge commit once
   VideoLAN merges it; if it changes before then, follow it. It is a breaking Java API change,
   so it may take a while. Its 2026-12-01 rebase (followed in `4.0.0-f3db8b22-kob1`) made
   `stopAsync()` return whether a stop was started, made `release()` wait for a listener
