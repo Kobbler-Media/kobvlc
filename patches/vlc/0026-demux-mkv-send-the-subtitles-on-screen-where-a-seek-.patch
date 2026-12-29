@@ -1,8 +1,7 @@
-From af0dbb2dc3237989cacb4166139a3a1bcb2ec65d Mon Sep 17 00:00:00 2001
+From 3752c7574618fba0d70593ab7bd630473c7fb727 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Sun, 20 Dec 2026 14:27:21 +1100
-Subject: [PATCH] demux: mkv: send the subtitles on screen where a seek
- lands
+Subject: [PATCH] demux: mkv: send the subtitles on screen where a seek lands
 
 A seek reads from the keyframe's cluster, so a subtitle whose block came
 before it was never seen, though it is still shown at the target: after
@@ -58,7 +57,7 @@ index c4bd5a24de..c5e2d57c60 100644
      void Reset( demux_t *p_demux );
      EbmlElement *Get( bool allow_overshoot = true );
 diff --git a/modules/demux/mkv/matroska_segment.cpp b/modules/demux/mkv/matroska_segment.cpp
-index ec1dd9c450..27ce6d7daa 100644
+index 163a279819..9e6c5b1089 100644
 --- a/modules/demux/mkv/matroska_segment.cpp
 +++ b/modules/demux/mkv/matroska_segment.cpp
 @@ -106,6 +106,7 @@ void matroska_segment_c::LoadCues( KaxCues *cues )
@@ -211,7 +210,7 @@ index ec1dd9c450..27ce6d7daa 100644
  mkv_track_t * matroska_segment_c::FindTrackByBlock(
                                               const KaxBlock *p_block, const KaxSimpleBlock *p_simpleblock )
 diff --git a/modules/demux/mkv/matroska_segment.hpp b/modules/demux/mkv/matroska_segment.hpp
-index 49ab67c701..a811a38c45 100644
+index 2977101558..f07031b538 100644
 --- a/modules/demux/mkv/matroska_segment.hpp
 +++ b/modules/demux/mkv/matroska_segment.hpp
 @@ -187,6 +187,19 @@ public:
@@ -232,10 +231,10 @@ index 49ab67c701..a811a38c45 100644
 +                               SegmentSeeker::track_ids_t const& selected,
 +                               SegmentSeeker::fptr_t i_read_from );
      void LoadCues( KaxCues *cues );
-     void LoadTags( KaxTags *tags );
+     void LoadTags( KaxTags &tags );
      bool LoadSeekHeadItem( const EbmlCallbacks & ClassInfos, int64_t i_element_position );
 diff --git a/modules/demux/mkv/mkv.cpp b/modules/demux/mkv/mkv.cpp
-index d4eff703f3..2cdb3892f9 100644
+index 92da848a53..275adcddb9 100644
 --- a/modules/demux/mkv/mkv.cpp
 +++ b/modules/demux/mkv/mkv.cpp
 @@ -534,8 +534,7 @@ static void ReleaseVpxAlpha(void *opaque)
@@ -464,3 +463,6 @@ index 1e08b1dde6..91f48bbb3c 100644
      libvlc_release(vlc);
  
      /* The PCR follows the frames as they are decoded, not as they are shown. */
+-- 
+2.98.0
+

@@ -1,4 +1,4 @@
-From 03977bfdaf0ead210ff027981c46a850532d65cd Mon Sep 17 00:00:00 2001
+From b187c913a1b715e8b93a4b26fe8196912c14792b Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Fri, 25 Dec 2026 08:24:39 +1100
 Subject: [PATCH] contrib: bluray: take libbluray from a prefix
@@ -35,13 +35,13 @@ index 443296a1a7..a43276f36f 100644
  	touch $@
 +endif
 diff --git a/contrib/src/main.mak b/contrib/src/main.mak
-index d1a4d0d512..e69a2131e1 100644
+index c4c20a8e51..cd26c4502a 100644
 --- a/contrib/src/main.mak
 +++ b/contrib/src/main.mak
-@@ -771,6 +771,9 @@ prebuilt: vlc-contrib-$(HOST)-latest.tar.zst
+@@ -798,6 +798,9 @@ prebuilt: vlc-contrib-$(HOST)-latest.tar.zst
  	$(UNPACK)
  	mv $(HOST) $(PREFIX)
- 	cd $(PREFIX) && $(abspath $(SRC))/change_prefix.sh
+ 	cd $(PREFIX) && $(abspath $(SRC))/change_prefix.sh "" "$(or $(QT_HOST_PREFIX),$(BUILDPREFIX))"
 +ifdef BLURAY_PREFIX
 +	cp -R "$(BLURAY_PREFIX)"/. $(PREFIX)/
 +endif
@@ -49,5 +49,5 @@ index d1a4d0d512..e69a2131e1 100644
  	install -d "$(PREFIX)/share/meson/$(CROSS_OR_NATIVE)"
  	PREFIX="$(PREFIX)" \
 -- 
-2.56.1
+2.98.0
 

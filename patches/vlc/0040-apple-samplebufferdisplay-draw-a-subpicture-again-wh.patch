@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 2ef7509e3aca681a37a1381ba5f1419d4046126a Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Fri, 25 Dec 2026 14:05:15 +1100
 Subject: [PATCH] apple: samplebufferdisplay: draw a subpicture again when its
@@ -18,13 +18,13 @@ subpicture rather than its regions, which the main thread may be drawing.
  1 file changed, 38 insertions(+), 12 deletions(-)
 
 diff --git a/modules/video_output/apple/VLCSampleBufferDisplay.m b/modules/video_output/apple/VLCSampleBufferDisplay.m
-index 0aca8c5ee6..5e61358171 100644
+index cd5bf14f5f..24b93365e3 100644
 --- a/modules/video_output/apple/VLCSampleBufferDisplay.m
 +++ b/modules/video_output/apple/VLCSampleBufferDisplay.m
-@@ -491,11 +491,15 @@ static void DeletePipController( pip_controller_t * pipcontroller );
- @property (nonatomic) CGRect backingFrame;
- @property (nonatomic) CGImageRef image;
+@@ -517,11 +517,15 @@ static void DeletePipController( pip_controller_t * pipcontroller );
  @property (nonatomic) CGFloat    alpha;
+ @property (nonatomic) BOOL       hdr;
+ @property (nonatomic) CGFloat    referenceWhiteSignal;
 +/* The picture the image was made from, held for the region's lifetime. */
 +@property (nonatomic) picture_t *picture;
  @end
@@ -37,15 +37,15 @@ index 0aca8c5ee6..5e61358171 100644
  }
  @end
  
-@@ -1623,6 +1627,7 @@ static void UpdateSubpictureRegions(vout_display_t *vd,
-         region.subpicture = sys.subpicture;
-         region.image = image;
-         region.alpha = r->i_alpha / 255.f;
+@@ -1683,6 +1687,7 @@ static void UpdateSubpictureRegions(vout_display_t *vd,
+         region.hdr = hdr;
+         region.referenceWhiteSignal = ReferenceWhiteSignalForTransferFunction(
+             cvpx_map_TransferFunction_from_vtf(r->p_picture->format.transfer));
 +        region.picture = picture_Hold(r->p_picture);
  
          region.backingFrame = RegionBackingFrame(vd->cfg->display.height, r);
          [regions addObject:region];
-@@ -1634,6 +1639,34 @@ static void UpdateSubpictureRegions(vout_display_t *vd,
+@@ -1693,6 +1698,34 @@ static void UpdateSubpictureRegions(vout_display_t *vd,
      sys.subpicture.regions = regions;
  }
  
@@ -80,7 +80,7 @@ index 0aca8c5ee6..5e61358171 100644
  static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpicture *subpicture)
  {
      VLCSampleBufferDisplay *sys;
-@@ -1654,10 +1687,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
+@@ -1713,10 +1746,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
      if (!sys.subpicture || subpicture->i_order != sys.subpicture.order)
      {
          /* Subpicture content is different */
@@ -92,7 +92,7 @@ index 0aca8c5ee6..5e61358171 100644
          return true;
      }
  
-@@ -1668,12 +1698,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
+@@ -1727,12 +1757,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
          size_t i = 0;
          vlc_vector_foreach(r, &subpicture->regions)
          {
@@ -106,7 +106,7 @@ index 0aca8c5ee6..5e61358171 100644
              {
                  /* Subpicture regions are different */
                  draw = true;
-@@ -1693,7 +1718,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
+@@ -1752,7 +1777,7 @@ static bool IsSubpictureDrawNeeded(vout_display_t *vd, const vlc_render_subpictu
      /* Store the current subpicture regions in order to compare then later.
       */
  
@@ -115,7 +115,7 @@ index 0aca8c5ee6..5e61358171 100644
      return true;
  }
  
-@@ -1705,8 +1730,9 @@ static void RenderSubpicture(vout_display_t *vd, const vlc_render_subpicture *sp
+@@ -1764,8 +1789,9 @@ static void RenderSubpicture(vout_display_t *vd, const vlc_render_subpicture *sp
      VLCSampleBufferDisplay *sys;
      sys = (__bridge VLCSampleBufferDisplay*)vd->sys;
  
@@ -127,5 +127,5 @@ index 0aca8c5ee6..5e61358171 100644
  }
  
 -- 
-2.56.1
+2.98.0
 

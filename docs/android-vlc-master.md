@@ -3,14 +3,14 @@
 Android and desktop build one VLC with one patch series, and kobapp's two VLC players bind
 the same reworked libvlc API. This is how that came about, and what is still open.
 
-## Where things stand (2026-12-03)
+## Where things stand (2026-12-29)
 
 | | Android | Desktop |
 |---|---|---|
-| Binding | libvlcjni MR !246 head `140c3d0d` | vlcj 5.0.0-M6 |
-| VLC | `f3db8b22` (master, 2026-12-02) | the same |
+| Binding | libvlcjni MR !246 head `0e9ebedc` | vlcj 5.0.0-M6 |
+| VLC | `129f3eec` (master, 2026-12-28) | the same |
 | Patches | `patches/vlc/` + `patches/libvlcjni/` | `patches/vlc/` |
-| Version | `4.0.0-f3db8b22-kob2` | the same |
+| Version | `4.0.0-129f3eec-kob1` | the same |
 
 iOS (`libvlc-ios`) is built and published by `.github/workflows/ios.yml`, at the same version.
 
@@ -71,7 +71,8 @@ resume after a long pause on a burst read.
   VideoLAN merges it; if it changes before then, follow it. It is a breaking Java API change,
   so it may take a while. Its 2026-12-01 rebase (followed in `4.0.0-f3db8b22-kob1`) made
   `stopAsync()` return whether a stop was started, made `release()` wait for a listener
-  callback running on the main thread, and dropped the `AssetFileDescriptor` media.
+  callback running on the main thread, and dropped the `AssetFileDescriptor` media. Its
+  2026-12-08 rebase, followed in `4.0.0-129f3eec-kob1`, needed nothing of kobapp or our patches.
 
 ## Fixed since
 

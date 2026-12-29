@@ -1,4 +1,4 @@
-From 3b1fe81613c4db3465b31614e17686885e18907b Mon Sep 17 00:00:00 2001
+From 012cb539bf4d15d272ab643bfba2aa804b82ad96 Mon Sep 17 00:00:00 2001
 From: Kobbler-Media <dev@kobbler.invalid>
 Date: Sun, 27 Dec 2026 23:16:05 +1100
 Subject: [PATCH] input: count the pictures shown since the last one was
@@ -25,10 +25,10 @@ has a mock for that again.
  7 files changed, 70 insertions(+), 12 deletions(-)
 
 diff --git a/src/input/decoder.c b/src/input/decoder.c
-index 21e3300e1f..ac07dd094c 100644
+index 2686d5eb6b..8415bde46e 100644
 --- a/src/input/decoder.c
 +++ b/src/input/decoder.c
-@@ -1584,6 +1584,22 @@ static int ModuleThread_PlayVideo( vlc_input_decoder_t *p_owner, picture_t *p_pi
+@@ -1590,6 +1590,22 @@ static int ModuleThread_PlayVideo( vlc_input_decoder_t *p_owner, picture_t *p_pi
      return VLC_SUCCESS;
  }
  
@@ -51,7 +51,7 @@ index 21e3300e1f..ac07dd094c 100644
  static void ModuleThread_QueueVideo( decoder_t *p_dec, picture_t *p_pic )
  {
      assert( p_pic );
-@@ -1601,21 +1617,20 @@ static void ModuleThread_QueueVideo( decoder_t *p_dec, picture_t *p_pic )
+@@ -1607,21 +1623,20 @@ static void ModuleThread_QueueVideo( decoder_t *p_dec, picture_t *p_pic )
  
      int success = ModuleThread_PlayVideo( p_owner, p_pic );
  
@@ -85,10 +85,10 @@ index 21e3300e1f..ac07dd094c 100644
  {
      VLC_UNUSED(p_dec);
 diff --git a/src/input/decoder.h b/src/input/decoder.h
-index 5fd28f93fc..27b792dfa8 100644
+index 2ffef63956..066966ab20 100644
 --- a/src/input/decoder.h
 +++ b/src/input/decoder.h
-@@ -121,6 +121,13 @@ void vlc_input_decoder_StopWait( vlc_input_decoder_t * );
+@@ -122,6 +122,13 @@ void vlc_input_decoder_StopWait( vlc_input_decoder_t * );
   */
  bool vlc_input_decoder_IsEmpty( vlc_input_decoder_t * );
  
@@ -100,13 +100,13 @@ index 5fd28f93fc..27b792dfa8 100644
 +void vlc_input_decoder_UpdateStats( vlc_input_decoder_t * );
 +
  /**
-  * This function forces the display of the next picture
-  */
+  * This function fades out the last picture of a drained video decoder: the
+  * decoder is not empty until the fade is over. A flush cancels it.
 diff --git a/src/input/es_out.c b/src/input/es_out.c
-index b19c921833..be5ca54694 100644
+index b3decbda13..9c3b65bb0d 100644
 --- a/src/input/es_out.c
 +++ b/src/input/es_out.c
-@@ -4374,6 +4374,14 @@ static int EsOutVaPrivControlLocked(es_out_sys_t *p_sys, input_source_t *source,
+@@ -4378,6 +4378,14 @@ static int EsOutVaPrivControlLocked(es_out_sys_t *p_sys, input_source_t *source,
          *pi_group = p_sys->i_group_id;
          return VLC_SUCCESS;
      }
@@ -122,7 +122,7 @@ index b19c921833..be5ca54694 100644
      {
          EsOutDrain(p_sys);
 diff --git a/src/input/es_out.h b/src/input/es_out.h
-index 25823c9ffd..52901e06cd 100644
+index 362219b39d..b16b2dd793 100644
 --- a/src/input/es_out.h
 +++ b/src/input/es_out.h
 @@ -103,6 +103,9 @@ enum es_out_query_private_e
@@ -135,7 +135,7 @@ index 25823c9ffd..52901e06cd 100644
      /* Set End Of Stream */
      ES_OUT_PRIV_SET_EOS,                            /* res=cannot fail */
  
-@@ -318,6 +321,13 @@ es_out_GetGroupForced(struct vlc_input_es_out *out)
+@@ -321,6 +324,13 @@ es_out_GetGroupForced(struct vlc_input_es_out *out)
      return i_group;
  }
  
@@ -150,19 +150,19 @@ index 25823c9ffd..52901e06cd 100644
  es_out_Eos(struct vlc_input_es_out *out)
  {
 diff --git a/src/input/es_out_timeshift.c b/src/input/es_out_timeshift.c
-index 798593907c..cfdf1fd8c3 100644
+index cbeb72fc1a..9da7efb7d4 100644
 --- a/src/input/es_out_timeshift.c
 +++ b/src/input/es_out_timeshift.c
-@@ -828,6 +828,7 @@ static int PrivControlLocked(struct vlc_input_es_out *p_tsout,
-         return ControlLockedSetFramePrevious(p_sys, in);
+@@ -829,6 +829,7 @@ static int PrivControlLocked(struct vlc_input_es_out *p_tsout,
      }
      case ES_OUT_PRIV_GET_GROUP_FORCED:
+     case ES_OUT_PRIV_FADE_OUT:
 +    case ES_OUT_PRIV_UPDATE_STATS:
          return es_out_in_vaPrivControl( p_sys->p_out, in, i_query, args );
      /* Invalid queries for this es_out level */
      case ES_OUT_PRIV_SET_ES:
 diff --git a/src/input/input.c b/src/input/input.c
-index 3dc3268bb0..3bbf99cf9e 100644
+index 5a03f40837..933fe099f3 100644
 --- a/src/input/input.c
 +++ b/src/input/input.c
 @@ -633,6 +633,8 @@ static void MainLoopStatistics( input_thread_t *p_input )
@@ -175,7 +175,7 @@ index 3dc3268bb0..3bbf99cf9e 100644
          input_stats_Compute(priv->stats, &new_stats);
  
 diff --git a/src/input/test/es_out.c b/src/input/test/es_out.c
-index 1181c1e785..e722b66df8 100644
+index 686f2e28bb..e37a558c25 100644
 --- a/src/input/test/es_out.c
 +++ b/src/input/test/es_out.c
 @@ -58,6 +58,7 @@ struct vlc_input_decoder_t {
@@ -194,7 +194,7 @@ index 1181c1e785..e722b66df8 100644
      vlc_list_append(&dec->node, &opened_decoders);
      return dec;
  }
-@@ -190,6 +192,11 @@ void vlc_input_decoder_Flush(vlc_input_decoder_t *owner)
+@@ -195,6 +197,11 @@ void vlc_input_decoder_Flush(vlc_input_decoder_t *owner)
      owner->flush_count++;
  }
  
@@ -206,7 +206,7 @@ index 1181c1e785..e722b66df8 100644
  size_t vlc_input_decoder_GetFifoSize(vlc_input_decoder_t *owner)
  {
      (void)owner;
-@@ -304,6 +311,12 @@ void input_resource_StopFreeVout(input_resource_t *p_resource)
+@@ -309,6 +316,12 @@ void input_resource_StopFreeVout(input_resource_t *p_resource)
      (void)p_resource;
  }
  
@@ -219,7 +219,7 @@ index 1181c1e785..e722b66df8 100644
  void input_rate_Add(input_rate_t *counter, uintmax_t val)
  {
      (void)counter; (void)val;
-@@ -497,6 +510,7 @@ static void test_playback(void)
+@@ -505,6 +518,7 @@ static void test_playback(void)
      }
  
      es_out_SetPCR(&out->out, VLC_TICK_0 + VLC_TICK_FROM_MS(300));
@@ -227,7 +227,7 @@ index 1181c1e785..e722b66df8 100644
  
      {
          size_t count = 0;
-@@ -504,6 +518,7 @@ static void test_playback(void)
+@@ -512,6 +526,7 @@ static void test_playback(void)
          vlc_list_foreach(dec, &opened_decoders, node)
          {
              assert(dec->started == true);
@@ -235,3 +235,6 @@ index 1181c1e785..e722b66df8 100644
              count++;
          }
          assert(count == 2);
+-- 
+2.98.0
+
