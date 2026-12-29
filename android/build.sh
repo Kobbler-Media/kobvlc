@@ -61,7 +61,7 @@ BLACKLIST_EXTRA="$(grep -vE '^\s*(#|$)' "$ROOT/modules-blacklist" | tr '\n' ' ')
 for abi in "${ABIS[@]}"; do
   triplet="${TRIPLETS[$abi]}"
   "$ROOT/bodyjar/build.sh" "${RUST_TARGETS[$abi]}" "$WORK/bluray/android-$abi"
-  # make does not see that the static library changed.
+  # make does not see that the library changed.
   rm -f "$VLC/build-android-$triplet/modules/liblibbluray_plugin.la"
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
     -e VLC_PREBUILT_CONTRIBS_URL="https://artifacts.videolan.org/vlc/android-$abi/vlc-contrib-$triplet-$CONTRIB_SHA.tar.zst" \
@@ -71,6 +71,10 @@ for abi in "${ABIS[@]}"; do
     ./buildsystem/compile-libvlc.sh -a "$abi" --release --with-prebuilt-contribs
 done
 
+# ndk-build copies the NDK's C++ runtime with its debug info, 8 of its 9 MB.
+docker run --rm -u "$(id -u):$(id -g)" -v "$JNI/libvlc/jni/libs:/libs" "$BUILD_IMAGE" \
+  sh -euc '"$ANDROID_NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-unneeded /libs/*/libc++_shared.so'
+
 # The image's SDK lacks the platform libvlcjni compiles against and cannot be written to,
 # so the AAR is packaged on the host. AGP's jlink step fails under JDK 22+.
 JAVA_HOME="$JAVA_HOME" "$ROOT/gradlew" -q -p "$JNI" :libvlc:assembleRelease
@@ -78,9 +82,9 @@ JAVA_HOME="$JAVA_HOME" "$ROOT/gradlew" -q -p "$JNI" :libvlc:assembleRelease
 OUT="$WORK/maven/${GROUP//.//}/$ARTIFACT/$VERSION"
 mkdir -p "$OUT"
 cp "$JNI/libvlc/build/outputs/aar/libvlc-release.aar" "$OUT/$ARTIFACT-$VERSION.aar"
-sed -e "s/@GROUP@/$GROUP/" -e "s/@ARTIFACT@/$ARTIFACT/" -e "s/@VERSION@/$VERSION/" \
+sed -e "s/@GROUP@/$GROUP/" -e "s/@ARTIFACT@/$ARTIFACT/" -e "s/@VERSION@/$VERSION/" -e "s/@BODYJAR_VERSION@/$BODYJAR_VERSION/" \
   "$ROOT/android/pom.xml.in" > "$OUT/$ARTIFACT-$VERSION.pom"
-sed -e "s/@GROUP@/$GROUP/" -e "s/@ARTIFACT@/$ARTIFACT/" -e "s/@VERSION@/$VERSION/" \
+sed -e "s/@GROUP@/$GROUP/" -e "s/@ARTIFACT@/$ARTIFACT/" -e "s/@VERSION@/$VERSION/" -e "s/@BODYJAR_VERSION@/$BODYJAR_VERSION/" \
   "$ROOT/android/ivy.xml.in" > "$OUT/ivy-$VERSION.xml"
 (cd "$OUT" && for f in *.aar *.pom; do sha1sum "$f" | cut -d' ' -f1 > "$f.sha1"; done)
 

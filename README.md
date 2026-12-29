@@ -92,9 +92,10 @@ like, left out of every build. See the file for the list and the reasoning.
 
 ## Building
 
-Every build needs Rust with the platform's targets. It fetches
-[bodyjar](https://github.com/Kobbler-Media/bodyjar) at `BODYJAR_COMMIT`; `BODYJAR_SRC` builds a
-local tree of it instead.
+Every build fetches [bodyjar](https://github.com/Kobbler-Media/bodyjar) at `BODYJAR_VERSION`;
+`BODYJAR_SRC` takes a local tree of it instead. Linux and iOS build it, which needs Rust with the
+platform's targets. Android links to the `libbodyjar.so` of bodyjar's own AAR, which ours depends on
+(for a local tree, run its `android/build.sh` first).
 
 Needs Docker (iOS: a Mac with Xcode instead, a Python 3.10+ for VLC's meson and a GNU make
 4.3+, as `KOBVLC_PYTHON` and `KOBVLC_MAKE` when the first `python3` and `make` on the
